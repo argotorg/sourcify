@@ -570,34 +570,10 @@ describe('SolidityCompilation', () => {
     }
   });
 
-  it('should attach a recovered historical storage layout', async () => {
-    const recoveredLayout: StorageLayout = {
-      storage: [
-        {
-          astId: 1,
-          contract: 'Legacy.sol:Legacy',
-          label: 'value',
-          offset: 0,
-          slot: '0',
-          type: 't_uint256',
-        },
-      ],
-      types: {
-        t_uint256: {
-          encoding: 'inplace',
-          label: 'uint256',
-          numberOfBytes: '32',
-        },
-      },
-    };
-    let extractionCalls = 0;
+  it('recovers a layout through a compile-only adapter and omits ASTs from the auxdata compile', async () => {
     const compiler: ISolidityCompiler = {
-      async compile() {
-        return emptySolidityOutput();
-      },
-      async extractStorageLayout() {
-        extractionCalls += 1;
-        return recoveredLayout;
+      async compile(version, input) {
+        return solc.compile(version, input);
       },
     };
     const compilation = new SolidityCompilation(
@@ -606,29 +582,27 @@ describe('SolidityCompilation', () => {
       basicSolidityInput(),
       { path: 'Legacy.sol', name: 'Legacy' },
     );
-
+    await compilation.compile();
+    expect(
+      (compilation.contractCompilerOutput as SolidityOutputContract)
+        .storageLayout?.storage[0],
+    ).to.include({ label: 'value', slot: '0', type: 't_uint256' });
+    const edited = await compilation.generateEditedContract({
+      version: compilation.compilerVersion,
+      solcJsonInput: compilation.jsonInput,
+      forceEmscripten: false,
+    });
+    expect(edited.sources?.['Legacy.sol']).not.to.have.property('ast');
     expect(
       compilation.jsonInput.settings.outputSelection?.['*']?.[''],
     ).to.deep.equal(['ast']);
-    await compilation.compile();
-
-    expect(extractionCalls).to.equal(1);
-    expect(
-      (compilation.contractCompilerOutput as SolidityOutputContract)
-        .storageLayout,
-    ).to.deep.equal(recoveredLayout);
   });
 
   it('should preserve native storage layouts without invoking recovery', async () => {
     const nativeLayout: StorageLayout = { storage: [], types: null };
-    let extractionCalls = 0;
     const compiler: ISolidityCompiler = {
       async compile() {
         return emptySolidityOutput(nativeLayout);
-      },
-      async extractStorageLayout() {
-        extractionCalls += 1;
-        throw new Error('must not run');
       },
     };
     const compilation = new SolidityCompilation(
@@ -640,7 +614,6 @@ describe('SolidityCompilation', () => {
 
     await compilation.compile();
 
-    expect(extractionCalls).to.equal(0);
     expect(
       (compilation.contractCompilerOutput as SolidityOutputContract)
         .storageLayout,
@@ -651,9 +624,6 @@ describe('SolidityCompilation', () => {
     const compiler: ISolidityCompiler = {
       async compile() {
         return emptySolidityOutput();
-      },
-      async extractStorageLayout() {
-        throw new Error('unresolved historical type');
       },
     };
     const compilation = new SolidityCompilation(

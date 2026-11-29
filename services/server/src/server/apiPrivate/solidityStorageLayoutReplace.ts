@@ -8,7 +8,11 @@ import {
   prepareCompilerSettingsFromVerification,
 } from "../services/utils/database-util";
 import type { SourcifyDatabaseService } from "../services/storageServices/SourcifyDatabaseService";
-import { BadRequestError } from "../../common/errors";
+import {
+  BadRequestError,
+  ConflictError,
+  NotFoundError,
+} from "../../common/errors";
 import logger from "../../common/logger";
 import type { CustomReplaceMethod } from "./customReplaceMethods";
 
@@ -105,12 +109,12 @@ async function getSingleCompilationId(
     [verification.chainId.toString(), bytesFromString(verification.address)],
   );
   if (result.rows.length === 0) {
-    throw new Error(
+    throw new NotFoundError(
       `No existing verified contract found for address ${verification.address} on chain ${verification.chainId}`,
     );
   }
   if (result.rows.length > 1) {
-    throw new Error(
+    throw new ConflictError(
       `Multiple verified contracts found for address ${verification.address} on chain ${verification.chainId}; cannot safely backfill storageLayout`,
     );
   }

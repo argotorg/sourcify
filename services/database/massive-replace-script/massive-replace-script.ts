@@ -13,6 +13,7 @@ interface ReplaceConfig {
     n: number,
   ) => Promise<pg.QueryResult>;
   buildRequestBody: (contract: any) => any;
+  validateResult?: (result: any) => void;
   excludeContract?: (contract: any) => boolean;
   description?: string;
 }
@@ -101,7 +102,7 @@ function loadConfiguration(): ReplaceConfig {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const configModule = require(CONFIG_FILE_PATH);
-    return configModule;
+    return typeof configModule === "function" ? configModule() : configModule;
   } catch (error) {
     console.error("Error loading configuration file:", error);
     throw new Error("Failed to load configuration");
@@ -157,6 +158,7 @@ async function processContract(
 
     const requestBody = config.buildRequestBody(contract);
     const result = await callReplaceContractAPI(requestBody);
+    config.validateResult?.(result);
 
     console.log(`✅ Successfully processed contract ${address}:`, result);
     totalReplacedContracts++;

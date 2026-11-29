@@ -60,7 +60,7 @@
       "storageLayout": {
         "storage": [
           {
-            "astId": 5610124,
+            "astId": 3,
             "contract": "contracts/SimpleStorage.sol:SimpleStorage",
             "label": "storedData",
             "offset": 0,

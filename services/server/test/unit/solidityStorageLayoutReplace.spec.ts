@@ -161,6 +161,24 @@ describe("replaceSolidityStorageLayout", () => {
     ]);
   });
 
+  for (const [rows, statusCode] of [
+    [[], 404],
+    [[{ compilation_id: "a" }, { compilation_id: "b" }], 409],
+  ] as const) {
+    it(`returns ${statusCode} for ${rows.length} matching verifications`, async () => {
+      const query = sinon.stub().resolves({ rows });
+      const error = await replaceSolidityStorageLayout(
+        { database: { pool: { query } } } as any,
+        verification(),
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(error).to.have.property("statusCode", statusCode);
+      expect(query.calledOnce).to.equal(true);
+    });
+  }
+
   it("accepts the empty native layout shape", async () => {
     const query = sinon.stub();
     query.onFirstCall().resolves({ rows: [{ compilation_id: "7" }] });

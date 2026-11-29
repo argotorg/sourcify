@@ -23,6 +23,7 @@ import {
 } from './auxdataUtils';
 import { logWarn } from '../logger';
 import { normalizeLegacyLinkReferences } from './legacyLinkReferences';
+import { generateHistoricalSolidityStorageLayout } from './solidityStorageLayout';
 
 export const DEFAULT_OUTPUT_SELECTION_FIELDS = [
   'abi',
@@ -92,9 +93,9 @@ export class SolidityCompilation extends AbstractCompilation {
     if (
       supportsHistoricalSolidityStorageLayoutExtraction(this.compilerVersion)
     ) {
-      outputSelection['*'] = {
-        '': [semver.gte(this.compilerVersion, '0.4.12') ? 'ast' : 'legacyAST'],
-      };
+      (outputSelection['*'] ??= {})[''] = [
+        semver.gte(this.compilerVersion, '0.4.12') ? 'ast' : 'legacyAST',
+      ];
     }
     this.jsonInput.settings.outputSelection = outputSelection;
   }
@@ -112,6 +113,13 @@ export class SolidityCompilation extends AbstractCompilation {
       solcJsonInput: SolidityJsonInput;
       forceEmscripten: boolean;
     } = JSON.parse(JSON.stringify(compilerSettings));
+    // The auxdata comparison only reads contract outputs on this second compile.
+    const selection =
+      newCompilerSettings.solcJsonInput.settings.outputSelection;
+    if (selection?.['*']?.['']) {
+      delete selection['*'][''];
+      if (Object.keys(selection['*']).length === 0) delete selection['*'];
+    }
     Object.values(newCompilerSettings.solcJsonInput.sources).forEach(
       (source) => {
         source.content += ' ';
@@ -303,11 +311,10 @@ export class SolidityCompilation extends AbstractCompilation {
     if (
       contract.storageLayout === undefined &&
       this.compilerOutput &&
-      this.compiler.extractStorageLayout &&
       supportsHistoricalSolidityStorageLayoutExtraction(this.compilerVersion)
     ) {
       try {
-        const storageLayout = await this.compiler.extractStorageLayout(
+        const storageLayout = generateHistoricalSolidityStorageLayout(
           this.compilerVersion,
           this.jsonInput,
           this.compilerOutput,

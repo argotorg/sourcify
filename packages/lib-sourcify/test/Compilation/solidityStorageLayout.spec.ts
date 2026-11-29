@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import solc from 'solc';
+import { solc } from '../utils';
 import type {
   SolidityJsonInput,
   SolidityOutput,
@@ -7,7 +7,7 @@ import type {
 import {
   generateHistoricalSolidityStorageLayout,
   supportsHistoricalSolidityStorageLayout,
-} from '../src/lib/solidityStorageLayout';
+} from '../../src/Compilation/solidityStorageLayout';
 
 describe('historical Solidity storage layouts', () => {
   it('supports only the pre-native 0.4.x and 0.5.x range', () => {
@@ -21,9 +21,10 @@ describe('historical Solidity storage layouts', () => {
     expect(supportsHistoricalSolidityStorageLayout('0.5.13')).to.equal(false);
   });
 
-  it('matches native layout for packing, inheritance, arrays, mappings and structs', () => {
+  it('matches native layout for packing, inheritance, arrays, mappings and structs', async () => {
     const source = `
       pragma solidity >=0.5.0;
+      pragma experimental ABIEncoderV2;
       contract Other {}
       contract $Other {}
       contract A_$_B {}
@@ -48,11 +49,15 @@ describe('historical Solidity storage layouts', () => {
         bytes data;
         string text;
         mapping(address => Outer) map;
+        mapping(string => bytes) names;
+        mapping(bytes => uint) ids;
+        function(uint[][] storage, Inner[] storage, string[] storage) internal withStorage;
+        function(uint[][] memory, string[] memory) internal withMemory;
         Outer outer;
         function(uint256, bytes32) external returns (bool) callback;
         function($Other) external callbackWithDollarType;
         function(A_$_B) external callbackWithEscapedDollarType;
-        function(uint256[][2] calldata) external callbackWithArray;
+        function(uint256[][2] memory) external callbackWithArray;
         function(mapping(address => uint256) storage) internal callbackWithMapping;
         function(A_storage memory) internal callbackWithStorageInTypeName;
         function() external payable callbackPayable;
@@ -73,11 +78,9 @@ describe('historical Solidity storage layouts', () => {
         },
       },
     };
-    const output = JSON.parse(
-      solc.compile(JSON.stringify(input)),
-    ) as SolidityOutput;
+    const output = await solc.compile('0.5.13+commit.5b0b510c', input);
     expect(
-      output.errors?.filter((error) => error.severity === 'error'),
+      output.errors?.filter((error) => error.severity === 'error') ?? [],
     ).to.deep.equal([]);
 
     const reconstructed = generateHistoricalSolidityStorageLayout(
@@ -91,7 +94,7 @@ describe('historical Solidity storage layouts', () => {
     expect(reconstructed).to.deep.equal(native);
   });
 
-  it('uses compiler-resolved array lengths for denominated literals', () => {
+  it('uses compiler-resolved array lengths for denominated literals', async () => {
     const input: SolidityJsonInput = {
       language: 'Solidity',
       sources: {
@@ -108,11 +111,11 @@ describe('historical Solidity storage layouts', () => {
         outputSelection: { '*': { '': ['ast'], '*': ['storageLayout'] } },
       },
     };
-    const output = JSON.parse(solc.compile(JSON.stringify(input)));
+    const output = await solc.compile('0.5.13+commit.5b0b510c', input);
     expect(
       output.errors?.filter(
         (error: { severity: string }) => error.severity === 'error',
-      ),
+      ) ?? [],
     ).to.deep.equal([]);
     const recovered = generateHistoricalSolidityStorageLayout(
       '0.5.12',
@@ -126,7 +129,7 @@ describe('historical Solidity storage layouts', () => {
     expect(recovered?.storage[1].slot).to.equal('120');
   });
 
-  it('reuses storage sizes for repeated nested struct types', () => {
+  it('reuses storage sizes for repeated nested struct types', async () => {
     const depth = 10;
     const structs = ['struct S0 { uint256 value; }'];
     for (let index = 1; index <= depth; index++) {
@@ -147,7 +150,7 @@ describe('historical Solidity storage layouts', () => {
         outputSelection: { '*': { '': ['ast'], '*': ['storageLayout'] } },
       },
     };
-    const output = JSON.parse(solc.compile(JSON.stringify(input)));
+    const output = await solc.compile('0.5.13+commit.5b0b510c', input);
     const recovered = generateHistoricalSolidityStorageLayout(
       '0.5.12',
       input,
@@ -247,7 +250,7 @@ describe('historical Solidity storage layouts', () => {
 
     expect(layout?.storage).to.deep.equal([
       {
-        astId: 1,
+        astId: 3,
         contract: 'Legacy.sol:Child',
         label: 'a',
         offset: 0,
@@ -255,7 +258,7 @@ describe('historical Solidity storage layouts', () => {
         type: 't_uint8',
       },
       {
-        astId: 3,
+        astId: 7,
         contract: 'Legacy.sol:Child',
         label: 'b',
         offset: 1,
@@ -263,7 +266,7 @@ describe('historical Solidity storage layouts', () => {
         type: 't_uint16',
       },
       {
-        astId: 4,
+        astId: 10,
         contract: 'Legacy.sol:Child',
         label: 'c',
         offset: 3,
@@ -271,6 +274,63 @@ describe('historical Solidity storage layouts', () => {
         type: 't_bool',
       },
     ]);
+  });
+
+  it('keeps constant function pointers and uses reproducible IDs on solc 0.4.7', async () => {
+    const path = 'Pointers.sol';
+    const input: SolidityJsonInput = {
+      language: 'Solidity',
+      sources: {
+        [path]: {
+          content: `contract C {
+        struct S { uint x; }
+        enum E { A, B }
+        function(string) external constant returns (uint) cb;
+        S s; E e; C other; uint[0x10] arr; uint tail;
+      }`,
+        },
+      },
+      settings: { outputSelection: { '*': { '': ['legacyAST'] } } },
+    };
+    const version = '0.4.7+commit.822622cf';
+    const output = await solc.compile(version, input);
+    const target = { path, name: 'C' };
+    const layout = generateHistoricalSolidityStorageLayout(
+      version,
+      input,
+      output,
+      target,
+    );
+    expect(layout?.storage[0]).to.include({
+      label: 'cb',
+      type: 't_function_external_view(t_string_storage_ptr)returns(t_uint256)',
+    });
+    expect(layout?.storage.map(({ slot }) => slot)).to.deep.equal([
+      '0',
+      '1',
+      '2',
+      '2',
+      '3',
+      '19',
+    ]);
+    // Simulate a different base address for the compiler's AST allocations.
+    const relocated = JSON.parse(
+      JSON.stringify(output, (key, value) => {
+        if (key === 'id' || key === 'referencedDeclaration')
+          return Number(value) + 100000;
+        if (key === 'linearizedBaseContracts')
+          return value.map((id: number) => id + 100000);
+        return value;
+      }),
+    );
+    expect(
+      generateHistoricalSolidityStorageLayout(
+        version,
+        input,
+        relocated,
+        target,
+      ),
+    ).to.deep.equal(layout);
   });
 
   it('resolves library types from the legacy AST dialect', () => {

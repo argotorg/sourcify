@@ -6,6 +6,7 @@ import type {
   StorageLayoutItem,
   StorageLayoutType,
 } from '@ethereum-sourcify/compilers-types';
+import type { CompilationTarget } from './CompilationTypes';
 
 const MINIMUM_VERSION = '0.4.0';
 const NATIVE_STORAGE_LAYOUT_VERSION = '0.5.13';
@@ -15,11 +16,6 @@ const ZERO = toBigInt(0);
 const ONE = toBigInt(1);
 
 type JsonObject = Record<string, any>;
-
-interface CompilationTarget {
-  path: string;
-  name: string;
-}
 
 interface StoragePosition {
   slot: bigint;
@@ -92,6 +88,8 @@ export function generateHistoricalSolidityStorageLayout(
 
 class HistoricalStorageLayoutBuilder {
   private readonly nodePaths = new Map<JsonObject, string>();
+  private readonly sourceBytes = new Map<string, Uint8Array>();
+  private readonly layoutIds?: Map<JsonObject, number>;
   private readonly nodeContracts = new Map<JsonObject, number>();
   private readonly definitions: TypeDefinition[] = [];
   private readonly definitionsById = new Map<number, TypeDefinition>();
@@ -108,6 +106,9 @@ class HistoricalStorageLayoutBuilder {
     private readonly target: CompilationTarget,
   ) {
     this.fullyQualifiedName = `${target.path}:${target.name}`;
+    // Before 0.4.9 solc used process addresses as IDs. Keep them for resolving
+    // compiler references, and number the emitted nodes in source/AST order.
+    if (semver.lt(version, '0.4.9')) this.layoutIds = new Map();
     this.indexAsts();
   }
 
@@ -152,7 +153,8 @@ class HistoricalStorageLayoutBuilder {
       throw new Error('Historical compiler output does not contain sources');
     }
 
-    for (const [path, source] of Object.entries(this.output.sources)) {
+    for (const path of Object.keys(this.output.sources).sort()) {
+      const source = this.output.sources[path];
       const ast = source.ast ?? source.legacyAST;
       if (!ast) continue;
       this.visit(ast, path, undefined);
@@ -170,6 +172,7 @@ class HistoricalStorageLayoutBuilder {
     }
 
     if (typeof node.id === 'number' || typeof node.id === 'string') {
+      this.layoutIds?.set(node, this.layoutIds.size + 1);
       this.nodePaths.set(node, path);
       if (currentContractId !== undefined) {
         this.nodeContracts.set(node, currentContractId);
@@ -229,14 +232,39 @@ class HistoricalStorageLayoutBuilder {
 
     const path = this.nodePaths.get(variable);
     const src = parseSrc(variable.src);
-    const source = path ? this.input.sources[path]?.content : undefined;
-    if (!source || !src) {
+    const source =
+      path !== undefined ? this.input.sources[path]?.content : undefined;
+    if (path === undefined || source === undefined || !src) {
       throw new Error(
         `Cannot determine whether ${requiredNodeName(variable)} is constant`,
       );
     }
-    const declaration = sliceUtf8Bytes(source, src.start, src.length);
-    return /\bconstant\b/.test(stripCommentsAndStrings(declaration));
+    let bytes = this.sourceBytes.get(path);
+    if (!bytes) {
+      bytes = new TextEncoder().encode(source);
+      this.sourceBytes.set(path, bytes);
+    }
+    let start = src.start;
+    const end = src.start + src.length;
+    const typeName =
+      variable.typeName ?? directChildren(variable).find(isTypeName);
+    if (typeName && nodeKind(typeName) === 'FunctionTypeName') {
+      // 'constant' inside the type describes the function's mutability.
+      const typeSrc = parseSrc(typeName.src);
+      if (
+        !typeSrc ||
+        typeSrc.start < start ||
+        typeSrc.start + typeSrc.length > end
+      ) {
+        throw new Error('Cannot isolate the function type in its declaration');
+      }
+      start = typeSrc.start + typeSrc.length;
+    }
+    if (end > bytes.length)
+      throw new Error('AST source range exceeds source contents');
+    const declaration = new TextDecoder().decode(bytes.subarray(start, end));
+    const modifiers = stripCommentsAndStrings(declaration).split('=')[0];
+    return modifiers.match(/[a-zA-Z_$][\w$]*/g)?.includes('constant') ?? false;
   }
 
   private typeFromVariable(variable: JsonObject): HistoricalType {
@@ -317,11 +345,20 @@ class HistoricalStorageLayoutBuilder {
       const semanticMapping = splitMappingType(
         resolvedTypeString(node) ?? resolvedType,
       );
-      const keyType = this.typeFromNode(
+      const key = this.typeFromNode(
         keyNode,
         contextContractId,
         semanticMapping?.key,
       );
+      // Historical solc copies dynamic mapping keys into memory. In 0.5.13
+      // (the first native layout) this inner reference has no pointer suffix.
+      const keyType =
+        key.kind === 'bytes'
+          ? this.intern({
+              ...key,
+              key: key.key.replace(/_storage$/, '_memory'),
+            })
+          : key;
       const valueType = this.typeFromNode(
         valueNode,
         contextContractId,
@@ -385,7 +422,10 @@ class HistoricalStorageLayoutBuilder {
       rawMutability === 'view' ||
       rawMutability === 'payable'
         ? rawMutability
-        : node.payable === true || node.attributes?.payable === true
+        : node.payable === true ||
+            node.attributes?.payable === true ||
+            node.isPayable === true ||
+            node.attributes?.isPayable === true
           ? 'payable'
           : node.constant === true ||
               node.attributes?.constant === true ||
@@ -407,31 +447,32 @@ class HistoricalStorageLayoutBuilder {
       astLocation === 'memory' ||
       astLocation === 'calldata'
         ? astLocation
-        : semanticType?.match(/\b(storage|memory|calldata)\b/)?.[1];
-    if (location && type.kind !== 'mapping') {
-      return this.typeIdentifierAtLocation(type, location);
-    }
-    return type.key;
+        : (semanticType?.match(
+            /\b(storage|memory|calldata)(?:\s+(?:ref|pointer))?$/,
+          )?.[1] ?? 'storage');
+    return this.typeIdentifierAtLocation(type, location);
   }
 
   private typeIdentifierAtLocation(
     type: HistoricalType,
     location: string,
+    pointer = true,
   ): string {
+    const suffix = location + (pointer ? '_ptr' : '');
     if (type.kind === 'dynamic_array' || type.kind === 'fixed_array') {
       if (!type.base) throw new Error(`Array ${type.label} has no base type`);
-      const base = this.typeIdentifierAtLocation(type.base, location);
+      const base = this.typeIdentifierAtLocation(type.base, location, false);
       const length =
         type.kind === 'dynamic_array'
           ? 'dyn'
           : requiredBigInt(type.length, `Array ${type.label} has no length`);
-      return `t_array(${base})${length}_${location}_ptr`;
+      return `t_array(${base})${length}_${suffix}`;
     }
     if (type.kind === 'bytes' || type.kind === 'struct') {
       if (!type.key.endsWith('_storage')) {
         throw new Error(`Reference type ${type.label} has no storage suffix`);
       }
-      return `${type.key.slice(0, -'_storage'.length)}_${location}_ptr`;
+      return `${type.key.slice(0, -'_storage'.length)}_${suffix}`;
     }
     return type.key;
   }
@@ -544,7 +585,8 @@ class HistoricalStorageLayoutBuilder {
       );
     }
 
-    const id = requiredNodeId(definition.node);
+    const id =
+      this.layoutIds?.get(definition.node) ?? requiredNodeId(definition.node);
     if (definition.kind === 'ContractDefinition') {
       const contractKind =
         definition.node.contractKind === 'library' ||
@@ -768,7 +810,7 @@ class HistoricalStorageLayoutBuilder {
     position: StoragePosition,
   ): StorageLayoutItem {
     return {
-      astId: requiredNodeId(node),
+      astId: this.layoutIds?.get(node) ?? requiredNodeId(node),
       contract: this.fullyQualifiedName,
       label: requiredNodeName(node),
       offset: position.offset,
@@ -881,7 +923,9 @@ function constantInteger(node: JsonObject, fallback?: string): bigint {
     if (typeof candidate !== 'string' && typeof candidate !== 'number') {
       continue;
     }
-    const match = String(candidate).match(/^(?:int_const\s+)?(\d+)$/);
+    const match = String(candidate).match(
+      /^(?:int_const\s+)?(0x[0-9a-f]+|\d+)$/i,
+    );
     if (match) return toBigInt(match[1]);
   }
   throw new Error('Cannot resolve fixed-array length from historical AST');
@@ -892,11 +936,8 @@ function peelArrayDimension(
 ): { base: string; length: string } | undefined {
   const normalized = type
     .trim()
-    .replace(/\s+(storage|memory|calldata)\s+(ref|pointer)$/, '');
-  const match =
-    /^(.*)\[(\d*)\](?:\s+(storage|memory|calldata)\s+(ref|pointer))?$/.exec(
-      normalized,
-    );
+    .replace(/\s+(storage|memory|calldata)(\s+(ref|pointer))?$/, '');
+  const match = /^(.*)\[(\d*)\]$/.exec(normalized);
   if (!match) return undefined;
   return { base: match[1].trim(), length: match[2] };
 }
@@ -964,18 +1005,9 @@ function parseSrc(src: unknown): { start: number; length: number } | undefined {
   return { start, length };
 }
 
-function sliceUtf8Bytes(source: string, start: number, length: number): string {
-  const bytes = Buffer.from(source, 'utf8');
-  if (start + length > bytes.length) {
-    throw new Error('AST source range exceeds source contents');
-  }
-  return bytes.subarray(start, start + length).toString('utf8');
-}
-
 function stripCommentsAndStrings(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/\/\/[^\n\r]*/g, ' ')
-    .replace(/"(?:\\.|[^"\\])*"/g, ' ')
-    .replace(/'(?:\\.|[^'\\])*'/g, ' ');
+  return source.replace(
+    /\/\*[\s\S]*?\*\/|\/\/[^\n\r]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
+    ' ',
+  );
 }
