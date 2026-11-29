@@ -77,6 +77,9 @@ export interface VyperSourceMap {
   pc_pos_map_compressed: string;
 }
 
+/** An entry is a variable allocation or an initialized module namespace.
+ * Narrow to a numeric slot before reading an allocation.
+ */
 export interface VyperStorageLayout {
   [name: string]:
     { type: string; slot: number; n_slots: number } | VyperStorageLayout;
