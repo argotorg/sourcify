@@ -77,31 +77,9 @@ export interface VyperSourceMap {
   pc_pos_map_compressed: string;
 }
 
-export interface VyperStorageTypeDefinitionMember {
-  name: string;
-  type: string;
-  slot: number;
-  n_slots: number;
-}
-
-export interface VyperStorageTypeDefinition {
-  members: VyperStorageTypeDefinitionMember[];
-  n_slots: number;
-}
-
 export interface VyperStorageLayout {
-  [variableName: string]: {
-    type: string;
-    slot: number;
-    n_slots: number;
-    /** Structured historical Vyper types reachable from this storage leaf. */
-    type_definitions?: Record<string, VyperStorageTypeDefinition>;
-  };
-}
-
-export interface VyperStorageLayouts {
-  storageLayout: VyperStorageLayout;
-  transientStorageLayout?: VyperStorageLayout;
+  [name: string]:
+    { type: string; slot: number; n_slots: number } | VyperStorageLayout;
 }
 
 /**
@@ -125,7 +103,7 @@ export interface VyperOutputContract {
   devdoc: Devdoc;
   ir: VyperIROutput;
   layout?: {
-    storage_layout: VyperStorageLayout;
+    storage_layout?: VyperStorageLayout;
     transient_storage_layout?: VyperStorageLayout;
   };
   evm: {
@@ -157,4 +135,15 @@ export interface VyperOutput {
   errors?: VyperOutputError[];
   sources: VyperOutputSources;
   contracts: VyperOutputContracts;
+}
+
+// Early releases use the form `0.1.0-beta.16+commit.5e4a94a`.
+const VYPER_VERSION_REGEX =
+  /^\d+\.\d+\.\d+((a|b|rc)\d+|-beta\.\d+)?(\+commit\.[0-9a-f]{7,40})?$/;
+
+/**
+ * Check a Vyper version, e.g. `0.3.10+commit.91361694` or `0.4.1rc1`.
+ */
+export function isValidVyperVersion(version: string): boolean {
+  return typeof version === "string" && VYPER_VERSION_REGEX.test(version);
 }

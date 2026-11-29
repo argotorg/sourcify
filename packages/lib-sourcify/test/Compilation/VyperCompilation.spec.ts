@@ -4,23 +4,56 @@ import chaiAsPromised from 'chai-as-promised';
 import path from 'path';
 import fs from 'fs';
 import { AuxdataStyle } from '@ethereum-sourcify/bytecode-utils';
-import type {
-  ImmutableReferences,
-  VyperOutputContract,
-} from '@ethereum-sourcify/compilers-types';
+import type { ImmutableReferences } from '@ethereum-sourcify/compilers-types';
 import {
   returnFixedVyperVersion,
   returnImmutableReferences,
-  supportsHistoricalStorageLayoutExtraction,
   VyperCompilation,
 } from '../../src/Compilation/VyperCompilation';
 import { PreRunCompilation } from '../../src/Compilation/PreRunCompilation';
 import { returnLegacyVyperImmutableReferences } from '../../src/Compilation/legacyVyperImmutablesHelpers';
 import { vyperCompiler } from '../utils';
+import { Verification } from '../../src/Verification/Verification';
+import { SourcifyChain } from '../../src/SourcifyChain/SourcifyChain';
 
 chai.use(chaiAsPromised);
 
 describe('VyperCompilation', () => {
+  it('exports the native transient layout when creation bytecode binds the input', async () => {
+    const chain = new SourcifyChain({
+      chainId: 31337,
+      name: 'test',
+      supported: true,
+      rpcs: [{ rpc: 'http://localhost:1' }],
+    });
+    for (const bytecodeMetadata of [true, false]) {
+      const compilation = new VyperCompilation(
+        vyperCompiler,
+        '0.4.1+commit.8a93dd27',
+        {
+          language: 'Vyper',
+          sources: { 'test.vy': { content: 'scratch: transient(uint256)\n' } },
+          settings: {
+            evmVersion: 'cancun',
+            bytecodeMetadata,
+            outputSelection: {},
+          },
+        },
+        { path: 'test.vy', name: 'test' },
+      );
+      await compilation.compile();
+      const output = new Verification(
+        compilation,
+        chain,
+        '0x0000000000000000000000000000000000000001',
+      ).export().compilation.contractCompilerOutput;
+      expect(output.transientStorageLayout).to.deep.equal(
+        bytecodeMetadata
+          ? { scratch: { type: 'uint256', slot: 1, n_slots: 1 } }
+          : undefined,
+      );
+    }
+  });
   it('should compile a simple Vyper contract', async () => {
     const contractPath = path.join(
       __dirname,
@@ -459,6 +492,20 @@ describe('VyperCompilation', () => {
     );
   });
 
+  it('should return a semver compatible version for valid Vyper versions', () => {
+    const cases: Record<string, string> = {
+      '0.3.10+commit.91361694': '0.3.10+commit.91361694',
+      '0.1.0-beta.16+commit.5e4a94a': '0.1.0-beta.16+commit.5e4a94a',
+      '0.1.0b16+commit.5e4a94a': '0.1.0+commit.5e4a94a',
+      '0.4.0rc3+commit.f2136550': '0.4.0+commit.f2136550',
+      '0.4.1b1+commit.039d3692': '0.4.1+commit.039d3692',
+      '0.4.1rc1': '0.4.1',
+    };
+    for (const [input, expected] of Object.entries(cases)) {
+      expect(returnFixedVyperVersion(input), input).to.equal(expected);
+    }
+  });
+
   it('should throw error for invalid Vyper version format', () => {
     const contractPath = path.join(
       __dirname,
@@ -473,31 +520,40 @@ describe('VyperCompilation', () => {
       'utf8',
     );
 
-    expect(
-      () =>
-        new VyperCompilation(
-          vyperCompiler,
-          'invalid.version.format', // Invalid version format
-          {
-            language: 'Vyper',
-            sources: {
-              [contractFileName]: {
-                content: contractContent,
+    for (const invalidVersion of [
+      'invalid.version.format',
+      '0.3.10rc1+commit.91361694+/../../x/payload',
+      '0.3.10+commit.91361694+commit.91361694',
+      '0.3.01',
+      '00.3.1',
+      '99999999999999999999.0.0',
+    ]) {
+      expect(
+        () =>
+          new VyperCompilation(
+            vyperCompiler,
+            invalidVersion,
+            {
+              language: 'Vyper',
+              sources: {
+                [contractFileName]: {
+                  content: contractContent,
+                },
+              },
+              settings: {
+                evmVersion: 'istanbul',
+                outputSelection: {
+                  '*': ['evm.bytecode'],
+                },
               },
             },
-            settings: {
-              evmVersion: 'istanbul',
-              outputSelection: {
-                '*': ['evm.bytecode'],
-              },
+            {
+              name: contractFileName.split('.')[0],
+              path: contractFileName,
             },
-          },
-          {
-            name: contractFileName.split('.')[0],
-            path: contractFileName,
-          },
-        ),
-    ).to.throw('Invalid compiler version');
+          ),
+      ).to.throw('Invalid compiler version');
+    }
   });
 
   it('should handle bytecode decoding errors in getImmutableReferences', async () => {
@@ -736,6 +792,24 @@ function outputsFor(version: string): string[] {
 }
 
 describe('VyperCompilation outputSelection version gating', () => {
+  it('requests layout starting at the first native formatter', () => {
+    expect(outputsFor('0.4.1b3')).not.to.include('layout');
+    expect(outputsFor('0.4.1b4')).to.include('layout');
+    expect(outputsFor('0.4.1rc1')).to.include('layout');
+  });
+
+  it('provides sibling selections only for compilers which require them', () => {
+    for (const version of ['0.3.10', '0.4.1']) {
+      const compilation = makeCompilation(version);
+      compilation.jsonInput.sources = { 'sibling.vy': { content: '' } };
+      compilation.initVyperJsonInput();
+      const selection = compilation.jsonInput.settings!.outputSelection;
+      expect(selection['test.vy']).to.include('abi');
+      expect(selection['sibling.vy']).to.deep.equal(
+        version === '0.3.10' ? ['ast'] : undefined,
+      );
+    }
+  });
   it('0.1.x: excludes userdoc, devdoc, layout, evm.bytecode.sourceMap', () => {
     const outputs = outputsFor('0.1.0b16+commit.5e4a94a');
     expect(outputs).to.not.include('userdoc');
@@ -782,223 +856,6 @@ describe('VyperCompilation outputSelection version gating', () => {
     expect(outputs).to.include('devdoc');
     expect(outputs).to.include('layout');
     expect(outputs).to.include('evm.bytecode.sourceMap');
-  });
-});
-
-describe('VyperCompilation historical storage layouts', () => {
-  it('normalizes prerelease tags that have no binary commit suffix', () => {
-    expect(returnFixedVyperVersion('0.4.0b2')).to.equal('0.4.0');
-    expect(returnFixedVyperVersion('0.3.10rc1')).to.equal('0.3.10');
-  });
-
-  it('selects only the AST for non-target Vyper sources', () => {
-    const compilation = new VyperCompilation(
-      { compile: async () => ({}) } as any,
-      '0.3.2+commit.3f0d7e17',
-      {
-        language: 'Vyper',
-        sources: {
-          'Main.vy': { content: 'owner: address\n' },
-          'Dependency.vy': { content: 'interface Dependency:\n    pass\n' },
-        },
-        settings: { outputSelection: { '*': ['evm.bytecode'] } },
-      },
-      { path: 'Main.vy', name: 'Main' },
-    );
-
-    expect(
-      compilation.jsonInput.settings.outputSelection['Dependency.vy'],
-    ).to.deep.equal(['ast']);
-    expect(
-      compilation.jsonInput.settings.outputSelection['Main.vy'],
-    ).to.include('evm.bytecode.object');
-    expect(
-      compilation.jsonInput.settings.outputSelection['Main.vy'],
-    ).not.to.include('layout');
-  });
-
-  function compilationWithExtractor({
-    version,
-    nativeLayout,
-    extractStorageLayout,
-    extractStorageLayouts,
-  }: {
-    version: string;
-    nativeLayout?: unknown;
-    extractStorageLayout?: () => Promise<
-      Record<string, { type: string; slot: number; n_slots: number }>
-    >;
-    extractStorageLayouts?: () => Promise<{
-      storageLayout: Record<
-        string,
-        { type: string; slot: number; n_slots: number }
-      >;
-      transientStorageLayout?: Record<
-        string,
-        { type: string; slot: number; n_slots: number }
-      >;
-    }>;
-  }) {
-    const contract = {
-      abi: [],
-      userdoc: { kind: 'user', methods: {}, version: 1 },
-      devdoc: { kind: 'dev', methods: {}, version: 1 },
-      ir: '',
-      ...(nativeLayout !== undefined
-        ? { layout: { storage_layout: nativeLayout } }
-        : {}),
-      evm: {
-        bytecode: { object: '0x01', opcodes: '' },
-        deployedBytecode: { object: '0x01', opcodes: '', sourceMap: '' },
-        methodIdentifiers: {},
-      },
-    };
-    const compiler = {
-      compile: async () => ({
-        compiler: `vyper-${version}`,
-        sources: { 'Fixture.vy': { id: 0, ast: {} } },
-        contracts: { 'Fixture.vy': { Fixture: contract } },
-      }),
-      extractStorageLayout,
-      extractStorageLayouts,
-    };
-    return new VyperCompilation(
-      compiler as any,
-      version,
-      {
-        language: 'Vyper',
-        sources: { 'Fixture.vy': { content: 'owner: address\n' } },
-        settings: { outputSelection: { 'Fixture.vy': [] } },
-      },
-      { path: 'Fixture.vy', name: 'Fixture' },
-    );
-  }
-
-  it('attaches a supplemental layout when historical Standard JSON omits it', async () => {
-    let extractionCalls = 0;
-    const compilation = compilationWithExtractor({
-      version: '0.2.15+commit.6e7dba7',
-      extractStorageLayout: async () => {
-        extractionCalls += 1;
-        return { owner: { type: 'address', slot: 0, n_slots: 1 } };
-      },
-    });
-
-    await compilation.compile();
-
-    expect(extractionCalls).to.equal(1);
-    expect(
-      (compilation.contractCompilerOutput as VyperOutputContract).layout
-        ?.storage_layout,
-    ).to.deep.equal({ owner: { type: 'address', slot: 0, n_slots: 1 } });
-  });
-
-  it('replaces a historical null-array layout sentinel', async () => {
-    let extractionCalls = 0;
-    const compilation = compilationWithExtractor({
-      version: '0.4.0+commit.e9db8d9f',
-      nativeLayout: [null],
-      extractStorageLayout: async () => {
-        extractionCalls += 1;
-        return {};
-      },
-    });
-
-    await compilation.compile();
-
-    expect(extractionCalls).to.equal(1);
-    expect(
-      (compilation.contractCompilerOutput as VyperOutputContract).layout
-        ?.storage_layout,
-    ).to.deep.equal({});
-  });
-
-  it('attaches supplemental persistent and transient layouts together', async () => {
-    let extractionCalls = 0;
-    const compilation = compilationWithExtractor({
-      version: '0.4.0+commit.e9db8d9f',
-      nativeLayout: [null],
-      extractStorageLayouts: async () => {
-        extractionCalls += 1;
-        return {
-          storageLayout: {
-            persistent_value: { type: 'uint256', slot: 0, n_slots: 1 },
-          },
-          transientStorageLayout: {
-            temporary_value: { type: 'uint256', slot: 1, n_slots: 1 },
-          },
-        };
-      },
-    });
-
-    await compilation.compile();
-
-    expect(extractionCalls).to.equal(1);
-    expect(
-      (compilation.contractCompilerOutput as VyperOutputContract).layout,
-    ).to.deep.equal({
-      storage_layout: {
-        persistent_value: { type: 'uint256', slot: 0, n_slots: 1 },
-      },
-      transient_storage_layout: {
-        temporary_value: { type: 'uint256', slot: 1, n_slots: 1 },
-      },
-    });
-  });
-
-  it('falls back for 0.4.1 betas before b4', async () => {
-    expect(
-      supportsHistoricalStorageLayoutExtraction(
-        '0.4.1b3+commit.537313b0',
-        '0.4.1+commit.537313b0',
-      ),
-    ).to.equal(true);
-    const compilation = compilationWithExtractor({
-      version: '0.4.1b3+commit.537313b0',
-      extractStorageLayout: async () => ({}),
-    });
-    await compilation.compile();
-    expect(
-      (compilation.contractCompilerOutput as VyperOutputContract).layout
-        ?.storage_layout,
-    ).to.deep.equal({});
-  });
-
-  it('keeps a native layout without invoking the supplemental extractor', async () => {
-    let extractionCalls = 0;
-    const nativeLayout = {
-      owner: { type: 'address', slot: 0, n_slots: 1 },
-    };
-    const compilation = compilationWithExtractor({
-      version: '0.4.1b4+commit.4507d2a6',
-      nativeLayout,
-      extractStorageLayout: async () => {
-        extractionCalls += 1;
-        return {};
-      },
-    });
-
-    await compilation.compile();
-
-    expect(extractionCalls).to.equal(0);
-    expect(
-      (compilation.contractCompilerOutput as VyperOutputContract).layout
-        ?.storage_layout,
-    ).to.equal(nativeLayout);
-  });
-
-  it('does not fail compilation when supplemental extraction fails', async () => {
-    const compilation = compilationWithExtractor({
-      version: '0.2.12+commit.0e1bfbf',
-      extractStorageLayout: async () => {
-        throw new Error('layout unavailable');
-      },
-    });
-
-    await expect(compilation.compile()).to.eventually.be.fulfilled;
-    expect(
-      (compilation.contractCompilerOutput as VyperOutputContract).layout,
-    ).to.equal(undefined);
   });
 });
 

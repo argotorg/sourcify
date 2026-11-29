@@ -1,10 +1,10 @@
 import type {
+  SolarJsonInput,
+  SolarOutput,
   SolidityJsonInput,
   SolidityOutput,
   VyperJsonInput,
   VyperOutput,
-  VyperStorageLayout,
-  VyperStorageLayouts,
   FeJsonInput,
   FeOutput,
 } from '@ethereum-sourcify/compilers-types';
@@ -76,20 +76,18 @@ export interface IVyperCompiler {
     version: string,
     vyperJsonInput: VyperJsonInput,
   ): Promise<VyperOutput>;
-  extractStorageLayout?(
-    version: string,
-    vyperJsonInput: VyperJsonInput,
-    targetPath: string,
-  ): Promise<VyperStorageLayout>;
-  extractStorageLayouts?(
-    version: string,
-    vyperJsonInput: VyperJsonInput,
-    targetPath: string,
-  ): Promise<VyperStorageLayouts>;
 }
 
 export interface IFeCompiler {
   compile(version: string, feJsonInput: FeJsonInput): Promise<FeOutput>;
+}
+
+// Solar takes and returns the solc standard JSON format plus Solar fields
+export interface ISolarCompiler {
+  compile(
+    version: string,
+    solarJsonInput: SolarJsonInput,
+  ): Promise<SolarOutput>;
 }
 
 export type AnyCompilation =

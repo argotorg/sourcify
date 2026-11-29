@@ -1,7 +1,7 @@
 \restrict dbmate
 
--- Dumped from database version 16.14 (Ubuntu 16.14-1.pgdg24.04+1)
--- Dumped by pg_dump version 16.14 (Ubuntu 16.14-1.pgdg24.04+1)
+-- Dumped from database version 15.19 (Debian 15.19-1.pgdg13+2)
+-- Dumped by pg_dump version 15.19 (Debian 15.19-1.pgdg13+2)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -51,6 +51,57 @@ CREATE TYPE public.signature_type_enum AS ENUM (
     'event',
     'error'
 );
+
+
+--
+-- Name: delete_expired_verification_jobs(interval, integer); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.delete_expired_verification_jobs(retention interval DEFAULT '90 days'::interval, max_rows integer DEFAULT 100000) RETURNS integer
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  deleted integer;
+BEGIN
+  DELETE FROM public.verification_jobs
+  -- ctid = ANY(ARRAY(...)) fetches only these rows; id IN (...) can scan the full table
+  WHERE ctid = ANY (ARRAY(
+    SELECT ctid
+    FROM public.verification_jobs
+    WHERE started_at < NOW() - retention
+    ORDER BY started_at
+    LIMIT max_rows
+  ));
+  GET DIAGNOSTICS deleted = ROW_COUNT;
+  RETURN deleted;
+END;
+$$;
+
+
+--
+-- Name: delete_expired_verification_jobs_ephemeral(interval, integer); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.delete_expired_verification_jobs_ephemeral(retention interval DEFAULT '30 days'::interval, max_rows integer DEFAULT 100000) RETURNS integer
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  deleted integer;
+BEGIN
+  DELETE FROM public.verification_jobs_ephemeral
+  WHERE ctid = ANY (ARRAY(
+    SELECT ephemeral.ctid
+    FROM public.verification_jobs_ephemeral ephemeral
+    -- A scalar subquery, so that each job is a primary key lookup and never a table scan
+    WHERE (
+      SELECT started_at FROM public.verification_jobs WHERE id = ephemeral.id
+    ) < NOW() - retention
+    LIMIT max_rows
+  ));
+  GET DIAGNOSTICS deleted = ROW_COUNT;
+  RETURN deleted;
+END;
+$$;
 
 
 --
@@ -1029,6 +1080,17 @@ CREATE TABLE public.compiled_contracts (
 
 
 --
+-- Name: compiled_contracts_metadata; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.compiled_contracts_metadata (
+    compilation_id uuid NOT NULL,
+    metadata json NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: compiled_contracts_runtime_code_prefixes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1122,32 +1184,6 @@ CREATE TABLE public.signatures (
 
 
 --
--- Name: signature_stats; Type: MATERIALIZED VIEW; Schema: public; Owner: -
---
-
-CREATE MATERIALIZED VIEW public.signature_stats AS
- SELECT (compiled_contracts_signatures.signature_type)::text AS signature_type,
-    count(DISTINCT compiled_contracts_signatures.signature_hash_32) AS count,
-    now() AS refreshed_at
-   FROM public.compiled_contracts_signatures
-  GROUP BY compiled_contracts_signatures.signature_type
-UNION ALL
- SELECT 'unknown'::text AS signature_type,
-    count(*) AS count,
-    now() AS refreshed_at
-   FROM public.signatures s
-  WHERE (NOT (EXISTS ( SELECT 1
-           FROM public.compiled_contracts_signatures ccs
-          WHERE (ccs.signature_hash_32 = s.signature_hash_32))))
-UNION ALL
- SELECT 'total'::text AS signature_type,
-    count(*) AS count,
-    now() AS refreshed_at
-   FROM public.signatures
-  WITH NO DATA;
-
-
---
 -- Name: sources; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1174,7 +1210,6 @@ CREATE TABLE public.sourcify_matches (
     runtime_match character varying,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    metadata json,
     chain_id bigint NOT NULL
 );
 
@@ -1235,7 +1270,8 @@ CREATE TABLE public.verification_jobs (
     hardware character varying,
     compilation_time bigint,
     external_verification jsonb
-);
+)
+WITH (autovacuum_vacuum_scale_factor='0.02');
 
 
 --
@@ -1328,6 +1364,14 @@ ALTER TABLE ONLY public.verified_contracts ALTER COLUMN id SET DEFAULT nextval('
 
 ALTER TABLE ONLY public.code
     ADD CONSTRAINT code_pkey PRIMARY KEY (code_hash);
+
+
+--
+-- Name: compiled_contracts_metadata compiled_contracts_metadata_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.compiled_contracts_metadata
+    ADD CONSTRAINT compiled_contracts_metadata_pkey PRIMARY KEY (compilation_id);
 
 
 --
@@ -1519,6 +1563,13 @@ CREATE INDEX compiled_contracts_creation_code_hash ON public.compiled_contracts 
 
 
 --
+-- Name: compiled_contracts_metadata_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX compiled_contracts_metadata_created_at ON public.compiled_contracts_metadata USING btree (created_at);
+
+
+--
 -- Name: compiled_contracts_runtime_code_hash; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1631,20 +1682,6 @@ CREATE INDEX contracts_runtime_code_hash ON public.contracts USING btree (runtim
 
 
 --
--- Name: idx_code_code_first_75; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_code_code_first_75 ON public.code USING btree (SUBSTRING(code FROM 1 FOR 75));
-
-
---
--- Name: signature_stats_type_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX signature_stats_type_idx ON public.signature_stats USING btree (signature_type);
-
-
---
 -- Name: signatures_created_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1708,6 +1745,13 @@ CREATE INDEX verification_jobs_in_progress_idx ON public.verification_jobs USING
 
 
 --
+-- Name: verification_jobs_started_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX verification_jobs_started_at_idx ON public.verification_jobs USING btree (started_at);
+
+
+--
 -- Name: verification_jobs_verified_contract_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1754,6 +1798,13 @@ CREATE TRIGGER insert_set_created_at BEFORE INSERT ON public.code FOR EACH ROW E
 --
 
 CREATE TRIGGER insert_set_created_at BEFORE INSERT ON public.compiled_contracts FOR EACH ROW EXECUTE FUNCTION public.trigger_set_created_at();
+
+
+--
+-- Name: compiled_contracts_metadata insert_set_created_at; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER insert_set_created_at BEFORE INSERT ON public.compiled_contracts_metadata FOR EACH ROW EXECUTE FUNCTION public.trigger_set_created_at();
 
 
 --
@@ -1929,6 +1980,13 @@ CREATE TRIGGER update_reuse_created_at BEFORE UPDATE ON public.code FOR EACH ROW
 --
 
 CREATE TRIGGER update_reuse_created_at BEFORE UPDATE ON public.compiled_contracts FOR EACH ROW EXECUTE FUNCTION public.trigger_reuse_created_at();
+
+
+--
+-- Name: compiled_contracts_metadata update_reuse_created_at; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER update_reuse_created_at BEFORE UPDATE ON public.compiled_contracts_metadata FOR EACH ROW EXECUTE FUNCTION public.trigger_reuse_created_at();
 
 
 --
@@ -2108,6 +2166,14 @@ ALTER TABLE ONLY public.compiled_contracts
 
 
 --
+-- Name: compiled_contracts_metadata compiled_contracts_metadata_compilation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.compiled_contracts_metadata
+    ADD CONSTRAINT compiled_contracts_metadata_compilation_id_fkey FOREIGN KEY (compilation_id) REFERENCES public.compiled_contracts(id) ON DELETE CASCADE;
+
+
+--
 -- Name: compiled_contracts compiled_contracts_runtime_code_hash_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2256,4 +2322,11 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20260723090000'),
     ('20260724100000'),
     ('20260729090000'),
-    ('20260803100000');
+    ('20260803100000'),
+    ('20260820120000'),
+    ('20260826100000'),
+    ('20260908145004'),
+    ('20260915115359'),
+    ('20261020100000'),
+    ('20261110100000'),
+    ('20261110100100');

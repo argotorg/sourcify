@@ -1,3 +1,27 @@
+## @ethereum-sourcify/compilers@1.4.1 - 2026-11-17
+
+- Harden input validation for Fe source paths and compiler versions (#3074)
+- Update dependencies
+
+## @ethereum-sourcify/compilers@1.4.0 - 2026-11-03
+
+- Fix flaky cwd sandbox test in compilers package (#3038)
+- feat: verify contracts compiled with Solar (#3050)
+- fix: verify contracts built with the Solar that Foundry bundles (#3052)
+- Update dependencies
+
+## @ethereum-sourcify/compilers@1.3.2 - 2026-10-21
+
+- update dependencies
+
+## @ethereum-sourcify/compilers@1.3.1 - 2026-10-05
+
+- Update dependencies
+
+## @ethereum-sourcify/compilers@1.3.0 - 2026-09-01
+
+- fix(compilers): sandbox native solc cwd to stop import path leaks (#2920)
+
 ## @ethereum-sourcify/compilers@1.2.0 - 2026-08-20
 
 - fix(compilers): jail Fe source writes to the compilation temp dir (#2933)

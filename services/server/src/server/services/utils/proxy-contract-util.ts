@@ -11,7 +11,9 @@ export type ProxyType =
   | "PROXIABLEProxy"
   | "ZeppelinOSProxy"
   | "MaticProxy"
-  | "SequenceWalletProxy";
+  | "SequenceWalletProxy"
+  | "LivepeerManagerProxy"
+  | "AragonAppProxy";
 
 export type Implementation = { address: string; name?: string };
 

@@ -41,7 +41,7 @@
       ],
       "userdoc": {},
       "devdoc": {},
-      "storageLayout": {},
+      "storageLayout": null,
       "transientStorageLayout": null,
       "sources": {
         "test.vy": {

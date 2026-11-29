@@ -196,11 +196,12 @@ export async function assertContractSaved(
         cd.chain_id,
         sm.creation_match,
         sm.runtime_match,
-        sm.metadata
+        ccm.metadata
       FROM sourcify_matches sm
       LEFT JOIN verified_contracts vc ON vc.id = sm.verified_contract_id
       LEFT JOIN contract_deployments cd ON cd.id = vc.deployment_id
-      LEFT JOIN compiled_contracts cc ON cc.id = vc.compilation_id 
+      LEFT JOIN compiled_contracts cc ON cc.id = vc.compilation_id
+      LEFT JOIN compiled_contracts_metadata ccm ON ccm.compilation_id = vc.compilation_id
       LEFT JOIN code compiled_runtime_code ON compiled_runtime_code.code_hash = cc.runtime_code_hash
       LEFT JOIN code compiled_creation_code ON compiled_creation_code.code_hash = cc.creation_code_hash
       WHERE cd.address = $1 AND cd.chain_id = $2`,

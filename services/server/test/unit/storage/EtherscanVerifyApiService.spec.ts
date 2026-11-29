@@ -328,6 +328,234 @@ describe("EtherscanVerifyApiService", function () {
     );
   });
 
+  describe("Blockscout PRO API", () => {
+    const instanceBaseUrl = "https://blockscout.example/api";
+    const proApiKey = "proapi_secret";
+    const chainId = MockVerificationExport.chainId;
+
+    const createProService = (
+      identifier: EtherscanVerifyApiIdentifiers,
+      upsertStub: sinon.SinonStub,
+      chainIds: string[] = [String(chainId)],
+    ) =>
+      createService(identifier, instanceBaseUrl, upsertStub, {
+        defaultApiKey: "instance_key",
+        blockscoutProApi: { apiKey: proApiKey, chainIds },
+      });
+
+    const okPayload = {
+      status: "1" as const,
+      message: "OK",
+      result: "receipt-123",
+    };
+
+    it("submits to the PRO API gateway with the PRO key for a PRO chain", async () => {
+      const upsertStub = sandbox.stub().resolves();
+      const service = createProService(
+        WStorageIdentifiers.BlockscoutVerify,
+        upsertStub,
+      );
+      fetchStub.resolves(mockFetchResponse(okPayload));
+
+      await expect(
+        service.storeVerification(structuredClone(MockVerificationExport), {
+          verificationId: "verification-job-id",
+          finishTime: new Date(),
+        }),
+      ).to.eventually.be.fulfilled;
+
+      sinon.assert.calledOnce(fetchStub);
+      const [requestUrl] = fetchStub.firstCall.args;
+      expect(requestUrl).to.equal(
+        `https://api.blockscout.com/v2/api?module=contract&action=verifysourcecode&chain_id=${chainId}&apikey=${proApiKey}`,
+      );
+    });
+
+    it("submits to the instance url for a chain without PRO API", async () => {
+      const upsertStub = sandbox.stub().resolves();
+      const service = createProService(
+        WStorageIdentifiers.BlockscoutVerify,
+        upsertStub,
+        ["999"],
+      );
+      fetchStub.resolves(mockFetchResponse(okPayload));
+
+      await expect(
+        service.storeVerification(structuredClone(MockVerificationExport), {
+          verificationId: "verification-job-id",
+          finishTime: new Date(),
+        }),
+      ).to.eventually.be.fulfilled;
+
+      const [requestUrl] = fetchStub.firstCall.args;
+      expect(requestUrl).to.equal(
+        `${instanceBaseUrl}?module=contract&action=verifysourcecode&chainid=${chainId}&apikey=instance_key`,
+      );
+    });
+
+    it("ignores the PRO API settings for a non-Blockscout verifier", async () => {
+      const upsertStub = sandbox.stub().resolves();
+      const service = createProService(
+        WStorageIdentifiers.EtherscanVerify,
+        upsertStub,
+      );
+      fetchStub.resolves(mockFetchResponse(okPayload));
+
+      await expect(
+        service.storeVerification(structuredClone(MockVerificationExport), {
+          verificationId: "verification-job-id",
+          finishTime: new Date(),
+        }),
+      ).to.eventually.be.fulfilled;
+
+      const [requestUrl] = fetchStub.firstCall.args;
+      expect(requestUrl).to.equal(
+        `${instanceBaseUrl}?module=contract&action=verifysourcecode&chainid=${chainId}&apikey=instance_key`,
+      );
+    });
+
+    it("keeps the public status and contract urls on the instance url", () => {
+      const service = createProService(
+        WStorageIdentifiers.BlockscoutVerify,
+        sandbox.stub().resolves(),
+      );
+
+      const statusUrl = service.getApiUrl("checkverifystatus", chainId);
+      expect(statusUrl).to.equal(
+        `${instanceBaseUrl}?module=contract&action=checkverifystatus&chainid=${chainId}`,
+      );
+      expect(statusUrl).to.not.include(proApiKey);
+    });
+
+    it("keeps the instance url for Vyper verification on a PRO chain", async () => {
+      const upsertStub = sandbox.stub().resolves();
+      const service = createProService(
+        WStorageIdentifiers.BlockscoutVerify,
+        upsertStub,
+      );
+      fetchStub.resolves(
+        mockFetchResponse({
+          status: "1",
+          message: "Smart-contract verification started",
+          result: "",
+        }),
+      );
+
+      const vyperVerification = structuredClone(MockVerificationExport);
+      vyperVerification.compilation.language = "Vyper";
+      vyperVerification.compilation.compilerVersion = "0.3.10";
+
+      await expect(
+        service.storeVerification(vyperVerification, {
+          verificationId: "verification-job-id",
+          finishTime: new Date(),
+        }),
+      ).to.eventually.be.fulfilled;
+
+      const [requestUrl] = fetchStub.firstCall.args;
+      expect(requestUrl).to.equal(
+        `https://blockscout.example/api/v2/smart-contracts/${vyperVerification.address.toLowerCase()}/verification/via/vyper-standard-input`,
+      );
+      expect(requestUrl).to.not.include(proApiKey);
+    });
+  });
+
+  describe("plain HTTP explorer URLs", () => {
+    it("rewrites plain-HTTP Blockscout instance URLs to HTTPS", async () => {
+      const service = new EtherscanVerifyApiService(
+        WStorageIdentifiers.BlockscoutVerify,
+        {
+          database: { upsertExternalVerification: sandbox.stub() },
+        } as unknown as SourcifyDatabaseService,
+      );
+      fetchStub.resolves({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          "1": {
+            explorers: [{ url: "https://eth.blockscout.com", hostedBy: "x" }],
+          },
+          "5042002": {
+            explorers: [
+              { url: "http://explorer.testnet.arc.io", hostedBy: "x" },
+            ],
+          },
+        }),
+        text: async () => "",
+      } as unknown as Response);
+
+      await service.init();
+
+      expect(service.getApiUrl("checkverifystatus", 1)).to.equal(
+        "https://eth.blockscout.com/api?module=contract&action=checkverifystatus&chainid=1",
+      );
+      expect(service.getApiUrl("checkverifystatus", 5042002)).to.equal(
+        "https://explorer.testnet.arc.io/api?module=contract&action=checkverifystatus&chainid=5042002",
+      );
+    });
+
+    it("does not attach the API key to a non-HTTPS instance URL", async () => {
+      const apiKey = "instance-key";
+      const chainId = MockVerificationExport.chainId;
+      const service = createService(
+        WStorageIdentifiers.BlockscoutVerify,
+        "http://blockscout.example/api",
+        sandbox.stub().resolves(),
+        { apiKeys: { [String(chainId)]: apiKey } },
+      );
+      fetchStub.resolves(
+        mockFetchResponse({ status: "1", message: "OK", result: "receipt" }),
+      );
+
+      await service.storeVerification(structuredClone(MockVerificationExport), {
+        verificationId: "verification-job-id",
+        finishTime: new Date(),
+      });
+
+      sinon.assert.calledOnce(fetchStub);
+      const [requestUrl] = fetchStub.firstCall.args;
+      expect(requestUrl).to.equal(
+        `http://blockscout.example/api?module=contract&action=verifysourcecode&chainid=${chainId}`,
+      );
+      expect(requestUrl).to.not.include(apiKey);
+    });
+  });
+
+  it("truncates a long response body when the request fails", async () => {
+    const upsertStub = sandbox.stub().resolves();
+    const service = createService(
+      WStorageIdentifiers.BlockscoutVerify,
+      "https://blockscout.example/api",
+      upsertStub,
+    );
+    const jobData = {
+      verificationId: "verification-job-id",
+      finishTime: new Date(),
+    };
+    const responseText = "<!DOCTYPE html>".padEnd(10000, "x");
+    fetchStub.resolves({
+      ok: false,
+      status: 403,
+      text: async () => responseText,
+    } as unknown as Response);
+
+    await expect(
+      service.storeVerification(
+        structuredClone(MockVerificationExport),
+        jobData,
+      ),
+    ).to.eventually.be.rejected;
+
+    sinon.assert.calledOnceWithExactly(
+      upsertStub,
+      jobData.verificationId,
+      WStorageIdentifiers.BlockscoutVerify,
+      {
+        error: `Explorer verification request failed (403): ${responseText.slice(0, 500)}... [truncated, 10000 characters in total]`,
+      },
+    );
+  });
+
   it("retries submission when contract is not yet indexed", async () => {
     const clock = sandbox.useFakeTimers();
     const baseUrl = "https://etherscan.example/api";
@@ -407,5 +635,185 @@ describe("EtherscanVerifyApiService", function () {
 
     await expect(storePromise).to.eventually.be.rejectedWith("Delay cancelled");
     expect(fetchStub.callCount).to.equal(1);
+  });
+
+  describe("chain list loading", () => {
+    const ETHERSCAN_LIST = "https://api.etherscan.io/v2/chainlist";
+    const BLOCKSCOUT_LIST = "https://chains.blockscout.com/api/chains";
+    const ROUTESCAN_MAINNET_LIST =
+      "https://api.routescan.io/v2/network/mainnet/evm/all/blockchains";
+    const ROUTESCAN_TESTNET_LIST =
+      "https://api.routescan.io/v2/network/testnet/evm/all/blockchains";
+    const chainId = MockVerificationExport.chainId;
+
+    // A service without chain information in its options, as on the
+    // deployed servers: init() must load the chain list of the explorer.
+    const createServiceWithoutChainList = (
+      identifier: EtherscanVerifyApiIdentifiers,
+      upsertStub: sinon.SinonStub = sandbox.stub().resolves(),
+    ): EtherscanVerifyApiService =>
+      new EtherscanVerifyApiService(identifier, {
+        database: { upsertExternalVerification: upsertStub },
+      } as unknown as SourcifyDatabaseService);
+
+    const jsonResponse = (body: unknown): Response =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+
+    // The answers of the explorers, reduced to the fields that the server reads
+    const chainLists: Record<string, unknown> = {
+      [ETHERSCAN_LIST]: {
+        result: [
+          {
+            chainname: "Test chain",
+            chainid: String(chainId),
+            blockexplorer: "https://etherscan.example",
+            apiurl: `https://api.etherscan.example/v2/api?chainid=${chainId}`,
+            status: 1,
+          },
+        ],
+      },
+      [BLOCKSCOUT_LIST]: {
+        [chainId]: {
+          name: "Test chain",
+          explorers: [
+            { url: "https://blockscout.example", hostedBy: "blockscout" },
+          ],
+        },
+      },
+      [ROUTESCAN_MAINNET_LIST]: {
+        items: [
+          {
+            name: "Test chain",
+            chainId: String(chainId),
+            evmChainId: String(chainId),
+          },
+        ],
+      },
+      [ROUTESCAN_TESTNET_LIST]: {
+        items: [{ name: "Other chain", chainId: "2", evmChainId: "2" }],
+      },
+    };
+
+    const loadedFrom: Record<
+      EtherscanVerifyApiIdentifiers,
+      { lists: string[]; apiUrl: string }
+    > = {
+      [WStorageIdentifiers.EtherscanVerify]: {
+        lists: [ETHERSCAN_LIST],
+        apiUrl: `https://api.etherscan.example/v2/api?chainid=${chainId}&module=contract&action=checkverifystatus`,
+      },
+      [WStorageIdentifiers.BlockscoutVerify]: {
+        lists: [BLOCKSCOUT_LIST],
+        apiUrl: `https://blockscout.example/api?module=contract&action=checkverifystatus&chainid=${chainId}`,
+      },
+      [WStorageIdentifiers.RoutescanVerify]: {
+        lists: [ROUTESCAN_MAINNET_LIST, ROUTESCAN_TESTNET_LIST],
+        apiUrl: `https://api.routescan.io/v2/network/mainnet/evm/${chainId}/etherscan/api?module=contract&action=checkverifystatus&chainid=${chainId}`,
+      },
+    };
+
+    explorers.forEach(({ label, identifier }) => {
+      it(`loads the ${label} chain list`, async () => {
+        const service = createServiceWithoutChainList(identifier);
+        fetchStub.callsFake(async (url) => jsonResponse(chainLists[url]));
+
+        await expect(service.init()).to.eventually.equal(true);
+
+        expect(fetchStub.getCalls().map((call) => call.args[0])).to.deep.equal(
+          loadedFrom[identifier].lists,
+        );
+        expect(service.getApiUrl("checkverifystatus", chainId)).to.equal(
+          loadedFrom[identifier].apiUrl,
+        );
+        expect(service.getExplorerUrl(chainId)).to.be.a("string");
+      });
+
+      // The answer of the Routescan chain list endpoints from 2026-11-20:
+      // HTTP 200 with an empty body. It stopped the server at startup (#3081).
+      it(`starts when the ${label} chain list has an empty body`, async () => {
+        const service = createServiceWithoutChainList(identifier);
+        fetchStub.callsFake(
+          async () =>
+            new Response("", {
+              status: 200,
+              headers: { "content-type": "application/json; charset=utf-8" },
+            }),
+        );
+
+        await expect(service.init()).to.eventually.equal(true);
+
+        sinon.assert.calledOnce(fetchStub);
+        expect(service.getApiUrl("checkverifystatus", chainId)).to.equal(
+          undefined,
+        );
+        expect(service.getExplorerUrl(chainId)).to.equal(undefined);
+      });
+
+      it(`starts when the ${label} chain list request fails`, async () => {
+        const service = createServiceWithoutChainList(identifier);
+        fetchStub.rejects(new Error("network error"));
+
+        await expect(service.init()).to.eventually.equal(true);
+      });
+
+      // For example the 429 answer of Routescan on 2026-11-10
+      it(`starts when the ${label} chain list answer is not OK`, async () => {
+        const service = createServiceWithoutChainList(identifier);
+        fetchStub.callsFake(
+          async () => new Response("rate limited", { status: 429 }),
+        );
+
+        await expect(service.init()).to.eventually.equal(true);
+      });
+    });
+
+    it("does not start with an unsupported verifier", async () => {
+      const service = createServiceWithoutChainList(
+        "UnknownVerify" as EtherscanVerifyApiIdentifiers,
+      );
+
+      await expect(service.init()).to.be.rejectedWith(
+        "Unsupported verifier: UnknownVerify",
+      );
+      sinon.assert.notCalled(fetchStub);
+    });
+
+    it("sends the chain list requests with a time limit", async () => {
+      const service = createServiceWithoutChainList(
+        WStorageIdentifiers.RoutescanVerify,
+      );
+      fetchStub.callsFake(async (url) => jsonResponse(chainLists[url]));
+
+      await service.init();
+
+      sinon.assert.calledTwice(fetchStub);
+      fetchStub.getCalls().forEach((call) => {
+        expect(call.args[1]?.signal).to.be.instanceOf(AbortSignal);
+      });
+    });
+
+    it("submits nothing when the chain list was not loaded", async () => {
+      const upsertStub = sandbox.stub().resolves();
+      const service = createServiceWithoutChainList(
+        WStorageIdentifiers.RoutescanVerify,
+        upsertStub,
+      );
+      fetchStub.callsFake(async () => new Response("", { status: 200 }));
+      await service.init();
+      fetchStub.resetHistory();
+
+      await expect(
+        service.storeVerification(structuredClone(MockVerificationExport), {
+          verificationId: "verification-job-id",
+          finishTime: new Date(),
+        }),
+      ).to.eventually.be.fulfilled;
+
+      sinon.assert.notCalled(fetchStub);
+      sinon.assert.notCalled(upsertStub);
+    });
   });
 });

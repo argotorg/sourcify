@@ -1,5 +1,35 @@
 # Changelog for `sourcify-database`
 
+## sourcify-database@2.16.0 - 2026-11-17
+
+- feat: stop empty ephemeral rows and schedule the verification jobs cleanup (#3062)
+- docs(database): the cleanup job and a statement timeout of the database user (#3071)
+- chore: add the daily archive of the verification job tables (#3065)
+- Update dependencies
+
+## sourcify-database@2.15.4 - 2026-11-03
+
+- Update dependencies
+
+## sourcify-database@2.15.3 - 2026-10-21
+
+- feat(4byte): live signature stats from a daily BigQuery base, and /recent (#3033)
+
+## sourcify-database@2.15.2 - 2026-10-05
+
+- Update dependencies
+
+## sourcify-database@2.15.1 - 2026-09-22
+
+- feat(database): add created_at to compiled_contracts_metadata (#2963)
+- feat: switch metadata reads to compiled_contracts_metadata (#2942)
+
+## sourcify-database@2.15.0 - 2026-09-01
+
+- Drop the obsolete idx_code_code_first_75 index (#2937)
+- feat: store metadata once per compilation in compiled_contracts_metadata (#2941)
+- perf(scripts): two-phase rewrite of the compiled_contracts_metadata backfill (#2952)
+
 ## sourcify-database@2.14.0 - 2026-08-20
 
 - Speed up delete-sourcify-match orphan checks and add verification_jobs FK index (#2888)

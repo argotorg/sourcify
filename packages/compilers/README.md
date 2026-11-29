@@ -45,48 +45,20 @@ class SolcLocal implements ISolidityCompiler {
 The `SolcLocal` class can then be used as the `solidityCompiler` argument of the constructor of `SolidityCheckedContract`.
 Vyper follows the same pattern.
 
-## Historical Vyper storage layouts
+## Solar
 
-Vyper versions before `0.4.1b4` either omit storage layout from Standard JSON
-or do not expose a native layout format. `useVyperStorageLayout` recovers the
-compiler-assigned layout from `0.1.0-beta.16` onward using the exact Vyper
-package in an isolated Python process:
+[Solar](https://github.com/paradigmxyz/solar) compiles Solidity with the same standard JSON input and output as solc. `useSolarCompiler(solarRepoPath, version, solarJsonInput, timeoutMs?)` takes the solc-compatible version that `SOLC_WRAPPER=1 solar --version` prints, for example `0.8.38+commit.e7a91fc7.solar.0.3.0`. The version names the Solar release and the commit of the build.
 
-```ts
-import { useVyperStorageLayout } from '@ethereum-sourcify/compilers';
-
-const layout = await useVyperStorageLayout(
-  '/path/to/vyper/repo',
-  version,
-  vyperJsonInput,
-  compilationTargetPath,
-);
-```
-
-This path requires [uv](https://docs.astral.sh/uv/) on `PATH`. Set
-`VYPER_UV_PATH` to use another executable or `VYPER_PROCESS_TIMEOUT_MS` to
-override the five-minute process timeout. The uv-managed Python runtimes and
-compiler environments are cached below the Vyper repository path.
-
-`useVyperCompiler` also uses this isolated path when an official release has
-no downloadable compiler binary, as with Vyper `0.2.9`, `0.2.10`, `0.2.13`,
-`0.2.14`, `0.3.5`, `0.3.10rc1`, `0.4.0b2`, and `0.4.0b3`. PyPI never
-published `0.2.0`, so its code-identical `0.2.1` package is used only for
-supplemental layout extraction.
-
-The returned object deliberately follows Vyper's existing flat layout schema.
-Entries that reference historical structs add a `type_definitions` table with
-the compiler-derived member names, relative slots, types, and spans.
-For Vyper through `0.2.12`, a composite's `n_slots: 1` is its compiler-assigned
-hashed root slot, not an inline Solidity-style span. Consumers must retain the
-verified compiler version when interpreting those historical entries.
+- For a release, the function downloads `solar-<target>.tar.gz` from the GitHub release and checks that the binary reports the requested commit.
+- A build that is not a release, such as `0.3.0-dev`, comes from the copies that Sourcify hosts, for example the Solar that Foundry v1.9.0 bundles. Sourcify hosts copies only for Linux x64. The file name is the cache name, `solar-<target>-v<solar version>+commit.<commit>`.
+- To use another build, put it in `solarRepoPath` under that name, for example `solar-x86_64-unknown-linux-musl-v0.3.0-dev+commit.d9f23fbe`.
 
 ## Compilation timeout
 
-The last argument of `useSolidityCompiler`, `useVyperCompiler` and `useFeCompiler` is an optional wall-clock timeout in milliseconds for the compilation. When it elapses the call rejects with an error whose `code` is `COMPILER_TIMEOUT` (exported as `COMPILER_TIMEOUT_CODE` from `@ethereum-sourcify/compilers-types`). If omitted, a default of 45 minutes applies.
+The last argument of `useSolidityCompiler`, `useVyperCompiler`, `useSolarCompiler` and `useFeCompiler` is an optional wall-clock timeout in milliseconds for the compilation. When it elapses the call rejects with an error whose `code` is `COMPILER_TIMEOUT` (exported as `COMPILER_TIMEOUT_CODE` from `@ethereum-sourcify/compilers-types`). If omitted, a default of 45 minutes applies.
 
 It covers all three ways a compiler is run, each of which needs a different mechanism to stop it:
 
-- native `solc`/`vyper` binaries run as a child process and are killed with `SIGKILL`
+- native `solc`/`vyper`/`solar` binaries run as a child process and are killed with `SIGKILL`
 - `fe build` runs synchronously via `spawnSync`, which enforces the timeout itself
 - the soljson (Emscripten) build of `solc` runs in-process in a worker thread — there is no process to kill, so the thread is terminated instead

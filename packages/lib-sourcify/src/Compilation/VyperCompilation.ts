@@ -8,6 +8,7 @@ import {
   type VyperDecodedObject,
 } from '@ethereum-sourcify/bytecode-utils';
 import semver, { gte, gt, lt } from 'semver';
+import { isValidVyperVersion } from '@ethereum-sourcify/compilers-types';
 import type {
   VyperJsonInput,
   VyperOutput,
@@ -28,18 +29,21 @@ import {
 } from './legacyVyperImmutablesHelpers';
 
 export function returnFixedVyperVersion(compilerVersion: string): string {
+  if (!isValidVyperVersion(compilerVersion)) {
+    throw new CompilationError({ code: 'invalid_compiler_version' });
+  }
   if (semver.valid(compilerVersion)) {
     return compilerVersion;
-  } else {
-    // Check for beta or release candidate versions
-    if (compilerVersion.match(/\d+\.\d+\.\d+(b\d+|rc\d+)/)) {
-      const [release, build] = compilerVersion.split('+');
-      const compatibleRelease = release.replace(/(b\d+|rc\d+)$/, '');
-      return build ? `${compatibleRelease}+${build}` : compatibleRelease;
-    } else {
-      throw new CompilationError({ code: 'invalid_compiler_version' });
-    }
   }
+  // Versions with an a, b or rc suffix are not semver. Remove the suffix.
+  const [version, build] = compilerVersion.split('+');
+  const fixedVersion = version.replace(/(a|b|rc)\d+$/, '');
+  const result = build ? `${fixedVersion}+${build}` : fixedVersion;
+  // Leading zeros or very large numbers are not semver.
+  if (!semver.valid(result)) {
+    throw new CompilationError({ code: 'invalid_compiler_version' });
+  }
+  return result;
 }
 
 // evm.bytecode.sourceMap is supported from 0.4.0rc4 onwards.
@@ -57,18 +61,6 @@ export function supportsCreationBytecodeSourceMap(
   const rcMatch = compilerVersion.match(/0\.4\.0rc(\d+)/);
   if (rcMatch) return parseInt(rcMatch[1]) >= 4;
   return true; // stable 0.4.0
-}
-
-export function supportsHistoricalStorageLayoutExtraction(
-  compilerVersion: string,
-  compatibleVersion: string,
-): boolean {
-  const betaMatch = compilerVersion.match(/0\.1\.0(?:-beta\.|b)(\d+)/);
-  if (betaMatch) return parseInt(betaMatch[1]) >= 16;
-  const layoutBetaMatch = compilerVersion.match(/0\.4\.1(?:-beta\.|b)(\d+)/);
-  if (layoutBetaMatch) return parseInt(layoutBetaMatch[1]) < 4;
-  if (/0\.4\.1(?:-rc\.|rc)\d+/.test(compilerVersion)) return false;
-  return gte(compatibleVersion, '0.2.0') && lt(compatibleVersion, '0.4.1');
 }
 
 export function returnAuxdataStyle(
@@ -166,8 +158,13 @@ export class VyperCompilation extends AbstractCompilation {
       outputs.push('devdoc');
     }
 
-    // layout is only supported from 0.4.1 onwards (including betas and rcs)
-    if (gte(this.compilerVersionCompatibleWithSemver, '0.4.1')) {
+    // The Standard JSON formatter began returning layout in 0.4.1b4.
+    const layoutVersion = this.compilerVersion
+      .split('+')[0]
+      .replace(/(\d)a(\d+)/, '$1-alpha.$2')
+      .replace(/(\d)b(\d+)/, '$1-beta.$2')
+      .replace(/(\d)rc(\d+)/, '$1-rc.$2');
+    if (gte(layoutVersion, '0.4.1-beta.4')) {
       outputs.push('layout');
     }
 
@@ -181,16 +178,17 @@ export class VyperCompilation extends AbstractCompilation {
       outputs.push('evm.bytecode.sourceMap');
     }
 
-    // Historical Vyper Standard JSON formatters index outputSelection for
-    // every source, even when only the compilation target's outputs are
-    // requested. Keep non-target sources AST-only so legitimate imports do
-    // not fail with a KeyError while avoiding unnecessary contract outputs.
-    const outputSelection = Object.fromEntries(
-      Object.keys(this.jsonInput.sources).map((sourcePath) => [
-        sourcePath,
-        sourcePath === this.compilationTarget.path ? outputs : ['ast'],
-      ]),
-    );
+    const outputSelection: Record<string, string[]> = {
+      [this.compilationTarget.path]: outputs,
+    };
+    // The legacy Standard JSON formatter indexes this map for every source.
+    // Module-capable releases compile only the selected targets.
+    if (lt(this.compilerVersionCompatibleWithSemver, '0.4.0-0')) {
+      for (const path of Object.keys(this.jsonInput.sources)) {
+        if (path !== this.compilationTarget.path)
+          outputSelection[path] = ['ast'];
+      }
+    }
     this.jsonInput.settings = { ...this.jsonInput.settings, outputSelection };
   }
 
@@ -236,72 +234,7 @@ export class VyperCompilation extends AbstractCompilation {
   }
 
   public async compile() {
-    const contract = await this.compileAndReturnCompilationTarget(false);
-    const nativeStorageLayout = contract.layout?.storage_layout;
-    const hasNativeStorageLayout =
-      nativeStorageLayout !== null &&
-      typeof nativeStorageLayout === 'object' &&
-      !Array.isArray(nativeStorageLayout);
-    const nativeTransientStorageLayout =
-      contract.layout?.transient_storage_layout;
-    const hasNativeTransientStorageLayout =
-      nativeTransientStorageLayout !== null &&
-      typeof nativeTransientStorageLayout === 'object' &&
-      !Array.isArray(nativeTransientStorageLayout);
-    const supportsTransientStorage = gte(
-      this.compilerVersionCompatibleWithSemver,
-      '0.3.8',
-    );
-    const needsStorageLayout = !hasNativeStorageLayout;
-    const needsTransientStorageLayout =
-      supportsTransientStorage && !hasNativeTransientStorageLayout;
-    if (
-      (!needsStorageLayout && !needsTransientStorageLayout) ||
-      (!this.compiler.extractStorageLayouts &&
-        !this.compiler.extractStorageLayout) ||
-      !supportsHistoricalStorageLayoutExtraction(
-        this.compilerVersion,
-        this.compilerVersionCompatibleWithSemver,
-      )
-    ) {
-      return;
-    }
-
-    try {
-      if (this.compiler.extractStorageLayouts) {
-        const { storageLayout, transientStorageLayout } =
-          await this.compiler.extractStorageLayouts(
-            this.compilerVersion,
-            this.jsonInput,
-            this.compilationTarget.path,
-          );
-        contract.layout = {
-          ...contract.layout,
-          storage_layout: needsStorageLayout
-            ? storageLayout
-            : nativeStorageLayout!,
-          ...(needsTransientStorageLayout &&
-          transientStorageLayout !== undefined
-            ? { transient_storage_layout: transientStorageLayout }
-            : {}),
-        };
-      } else if (needsStorageLayout && this.compiler.extractStorageLayout) {
-        const storageLayout = await this.compiler.extractStorageLayout(
-          this.compilerVersion,
-          this.jsonInput,
-          this.compilationTarget.path,
-        );
-        contract.layout = { storage_layout: storageLayout };
-      }
-    } catch (error) {
-      // Historical layout is a supplemental artifact. A failure must never
-      // downgrade or invalidate an otherwise successful verification.
-      logWarn('Cannot extract historical Vyper storage layout', {
-        compilerVersion: this.compilerVersion,
-        compilationTarget: this.compilationTarget,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    await this.compileAndReturnCompilationTarget(false);
   }
   /**
    * Generate the cbor auxdata positions for the creation and runtime bytecodes.

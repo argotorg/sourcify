@@ -93,8 +93,8 @@
       },
       "devdoc": {},
       "userdoc": {},
-      "storageLayout": {},
-      "transientStorageLayout": {}
+      "storageLayout": null,
+      "transientStorageLayout": null
     },
     "creationCodeArtifacts": {
       "sourceMap": {

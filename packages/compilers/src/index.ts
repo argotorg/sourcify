@@ -6,5 +6,5 @@ export type ICompilersLogger = ILogger;
 
 export * from './lib/solidityCompiler';
 export * from './lib/vyperCompiler';
-export * from './lib/vyperStorageLayout';
 export * from './lib/feCompiler';
+export * from './lib/solarCompiler';

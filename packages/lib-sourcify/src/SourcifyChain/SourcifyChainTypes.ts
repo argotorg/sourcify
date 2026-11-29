@@ -24,14 +24,17 @@ export type SourcifyChainExtension = {
 export interface FetchContractCreationTxMethods {
   blockscoutApi?: {
     url: string;
+    /**
+     * True when the chain is served by the Blockscout PRO API gateway
+     * (api.blockscout.com). The server then uses the gateway with the
+     * BLOCKSCOUT_PRO_API_KEY instead of the instance url.
+     */
+    proApi?: boolean;
   };
   routescanApi?: {
     type: 'mainnet' | 'testnet';
   };
   etherscanApi?: boolean;
-  blocksScanApi?: {
-    url: string;
-  };
   avalancheApi?: boolean;
   nexusApi?: {
     url: string;
@@ -100,6 +103,8 @@ export interface SourcifyRpc {
     consecutiveFailures: number;
     /** Timestamp when this RPC can be retried in milliseconds */
     nextRetryTime?: number;
+    /** Timestamp of the first failure in the current series of consecutive failures, in milliseconds */
+    failingSince?: number;
   };
 }
 
@@ -126,6 +131,11 @@ type Currency = {
   symbol: string;
   decimals: number;
 };
+
+export interface FactoryCreationData {
+  creationBytecode: string;
+  deployedRuntimeBytecode: string;
+}
 
 // https://geth.ethereum.org/docs/developers/evm-tracing/built-in-tracers#call-tracer
 export interface CallFrame {

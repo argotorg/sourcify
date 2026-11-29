@@ -12,7 +12,9 @@ import {
   createCompilerTimeoutError,
   DEFAULT_COMPILE_TIMEOUT_MS,
   fetchWithBackoff,
+  resolveCompilerPath,
 } from './common';
+import { isSolarVersion } from '@ethereum-sourcify/compilers-types';
 import type {
   SolidityJsonInput,
   SolidityOutput,
@@ -57,6 +59,12 @@ export async function useSolidityCompiler(
   forceEmscripten = false,
   timeoutMs?: number,
 ): Promise<SolidityOutput> {
+  // A Solar version is valid semver and would otherwise fall through to a solc download
+  if (isSolarVersion(version)) {
+    throw new Error(
+      `${version} is a Solar version, compile it with the Solar compiler`,
+    );
+  }
   // For nightly builds, Solidity version is saved as 0.8.17-ci.2022.8.9+commit.6b60524c instead of 0.8.17-nightly.2022.8.9+commit.6b60524c.
   // Not possible to retrieve compilers with "-ci.".
   if (version.includes('-ci.')) version = version.replace('-ci.', '-nightly.');
@@ -100,7 +108,8 @@ export async function useSolidityCompiler(
     startCompilation = Date.now();
     try {
       compiled = await asyncExec(
-        `${absoluteSolcPath} --standard-json`,
+        absoluteSolcPath,
+        ['--standard-json'],
         inputStringified,
         250 * 1024 * 1024,
         timeoutMs,
@@ -192,7 +201,7 @@ export async function getSolcExecutable(
   version: string,
 ): Promise<string | null> {
   const fileName = `solc-${platform}-v${version}`;
-  const solcPath = path.join(solcRepoPath, fileName);
+  const solcPath = resolveCompilerPath(solcRepoPath, fileName);
   if (fs.existsSync(solcPath) && validateSolcPath(solcPath)) {
     logDebug('Found existing solc', { version, platform, solcPath });
     return solcPath;
@@ -305,7 +314,7 @@ export async function getSolcJs(
   }
 
   const fileName = `soljson-${version}.js`;
-  const solJsonPath = path.resolve(solJsonRepoPath, fileName);
+  const solJsonPath = resolveCompilerPath(solJsonRepoPath, fileName);
 
   if (!fs.existsSync(solJsonPath)) {
     logDebug('Solc-js not found locally, downloading', {

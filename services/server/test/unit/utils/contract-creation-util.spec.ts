@@ -4,24 +4,17 @@ import {
   findContractCreationTxByBinarySearchWithTimeout,
   getCreatorTx,
 } from "../../../src/server/services/utils/contract-creation-util";
-import { ChainRepository } from "../../../src/sourcify-chain-repository";
-import type {
-  FetchContractCreationTxMethod,
-  SourcifyChainMap,
-} from "@ethereum-sourcify/lib-sourcify";
+import type { SourcifyChainMap } from "@ethereum-sourcify/lib-sourcify";
 import sinon from "sinon";
 import { SourcifyChain } from "@ethereum-sourcify/lib-sourcify";
 import { findContractCreationTxByBinarySearch } from "../../../src/server/services/utils/contract-creation-util";
+import logger from "../../../src/common/logger";
 
+// Tests hitting the live creation-tx APIs are in test/creation-tx-apis/.
 describe("contract creation util", function () {
   let sourcifyChainsMap: SourcifyChainMap;
 
-  // Build the chain map manually instead of calling initializeSourcifyChains.
-  // The real loader requires API keys (DRPC, QuickNode, etc.) that aren't
-  // available in CI, but getCreatorTx itself only needs the
-  // fetchContractCreationTxUsing / etherscanApi config — the RPCs aren't
-  // exercised. A dummy http://localhost/ entry satisfies SourcifyChain's
-  // "at least one RPC" requirement without hitting the network.
+  // The dummy RPC satisfies SourcifyChain's "at least one RPC" requirement.
   before(async () => {
     const dummyRpcs = [{ rpc: "http://localhost/" }];
     sourcifyChainsMap = {
@@ -40,98 +33,7 @@ describe("contract creation util", function () {
           apiKeyEnvName: "ETHERSCAN_API_KEY_MAINNET",
         },
       }),
-      "23294": new SourcifyChain({
-        name: "Oasis Sapphire Mainnet",
-        chainId: 23294,
-        supported: true,
-        rpcs: dummyRpcs,
-        fetchContractCreationTxUsing: {
-          nexusApi: {
-            url: "https://nexus.oasis.io/",
-            runtime: "sapphire",
-          },
-        },
-      }),
-      "43114": new SourcifyChain({
-        name: "Avalanche C-Chain",
-        chainId: 43114,
-        supported: true,
-        rpcs: dummyRpcs,
-        fetchContractCreationTxUsing: {
-          etherscanApi: true,
-          routescanApi: { type: "mainnet" },
-          avalancheApi: true,
-        },
-        etherscanApi: {
-          supported: true,
-          apiKeyEnvName: "ETHERSCAN_API_KEY_AVALANCHE",
-        },
-      }),
-      "56": new SourcifyChain({
-        name: "BNB Smart Chain Mainnet",
-        chainId: 56,
-        supported: true,
-        rpcs: dummyRpcs,
-        fetchContractCreationTxUsing: {
-          nodeRealApi: {
-            url: "https://bsc-mainnet.nodereal.io/v1/${API_KEY}",
-          },
-          etherscanApi: true,
-        },
-        etherscanApi: {
-          supported: true,
-          apiKeyEnvName: "ETHERSCAN_API_KEY_BSC",
-        },
-      }),
-      "100009": new SourcifyChain({
-        name: "VeChain Mainnet",
-        chainId: 100009,
-        supported: true,
-        rpcs: dummyRpcs,
-        fetchContractCreationTxUsing: {
-          veChainApi: true,
-        },
-      }),
     };
-  });
-
-  // Commenting out as fails way too often
-  // it("should run getCreatorTx with chainId 51", async function () {
-  //   const sourcifyChain = sourcifyChainsArray.find(
-  //     (sourcifyChain) => sourcifyChain.chainId === 51
-  //   );
-  //   if (!sourcifyChain) {
-  //     chai.assert.fail("No chain for chainId 51 configured");
-  //   }
-  //   const creatorTx = await getCreatorTx(
-  //     sourcifyChain,
-  //     "0x8C3FA94eb5b07c9AF7dBFcC53ea3D2BF7FdF3617"
-  //   );
-  //   chai
-  //     .expect(creatorTx)
-  //     .equals(
-  //       "0xb1af0ec1283551480ae6e6ce374eb4fa7d1803109b06657302623fc65c987420"
-  //     );
-  // });
-
-  it("should run getCreatorTx with nexusApi for Nexus", async function () {
-    const sourcifyChainsArray = new ChainRepository(sourcifyChainsMap)
-      .sourcifyChainsArray;
-    const sourcifyChain = sourcifyChainsArray.find(
-      (sourcifyChain) => sourcifyChain.chainId === 23294,
-    );
-    if (!sourcifyChain) {
-      chai.assert.fail("No chain for chainId 23294 configured");
-    }
-    const creatorTx = await getCreatorTx(
-      sourcifyChain,
-      "0x8Bc2B030b299964eEfb5e1e0b36991352E56D2D3",
-    );
-    chai
-      .expect(creatorTx)
-      .equals(
-        "0xce775b521cc6e1341020560441d77cd634b0972fc34bf96f79e9fab81caa8ab7",
-      );
   });
 
   describe("Etherscan API key handling for getCreatorTx", function () {
@@ -176,6 +78,45 @@ describe("contract creation util", function () {
       chai.expect(calledUrl.endsWith("&apikey=")).to.equal(true);
     });
 
+    it("should not log the API key when the API request fails", async function () {
+      fetchStub.resolves({ status: 429, json: async () => ({}) } as any);
+      const warnStub = sinon.stub(logger, "warn");
+      const debugStub = sinon.stub(logger, "debug");
+      const chain = new SourcifyChain({
+        name: "Canonical Etherscan Chain",
+        chainId: 1,
+        supported: true,
+        rpcs: [{ rpc: "http://localhost/" }],
+        fetchContractCreationTxUsing: { etherscanApi: true },
+        etherscanApi: { supported: true },
+      });
+
+      try {
+        await getCreatorTx(chain, ADDRESS);
+      } finally {
+        warnStub.restore();
+        debugStub.restore();
+      }
+
+      chai.expect(fetchStub.calledOnce).to.equal(true);
+      chai.expect(fetchStub.firstCall.args[0]).to.include(GLOBAL_KEY);
+      const loggedArgs = JSON.stringify([
+        ...warnStub.getCalls().map((call) => call.args),
+        ...debugStub.getCalls().map((call) => call.args),
+      ]);
+      chai.expect(loggedArgs).to.not.include(GLOBAL_KEY);
+      const warnCall = warnStub
+        .getCalls()
+        .map((call) => call.args as any[])
+        .find((args) => args[0] === "Error while getting creation transaction");
+      chai.expect(warnCall).to.not.equal(undefined);
+      chai
+        .expect(warnCall?.[1]?.error)
+        .to.equal(
+          `Contract creator tx could not be fetched from https://api.etherscan.io/v2/api?chainid=1&module=contract&action=getcontractcreation&contractaddresses=${ADDRESS}&apikey= because of status code 429`,
+        );
+    });
+
     it("should send the global ETHERSCAN_API_KEY to a canonical Etherscan chain (no url)", async function () {
       const chain = new SourcifyChain({
         name: "Canonical Etherscan Chain",
@@ -194,105 +135,83 @@ describe("contract creation util", function () {
     });
   });
 
-  // Test each fetchContractCreationTxUsing method
-  // We can use the Mainnet to test all below as all support Mainnet
-  const testCases: {
-    type: FetchContractCreationTxMethod;
-    chainId: number;
-    address: string;
-    txHash: string;
-  }[] = [
-    {
-      type: "blockscoutApi",
-      chainId: 1,
-      address: "0x00000000219ab540356cBB839Cbe05303d7705Fa",
-      txHash:
-        "0xe75fb554e433e03763a1560646ee22dcb74e5274b34c5ad644e7c0f619a7e1d0",
-    },
-    {
-      type: "routescanApi",
-      chainId: 1,
-      address: "0x00000000219ab540356cBB839Cbe05303d7705Fa",
-      txHash:
-        "0xe75fb554e433e03763a1560646ee22dcb74e5274b34c5ad644e7c0f619a7e1d0",
-    },
-    {
-      type: "etherscanApi",
-      chainId: 1,
-      address: "0x00000000219ab540356cBB839Cbe05303d7705Fa",
-      txHash:
-        "0xe75fb554e433e03763a1560646ee22dcb74e5274b34c5ad644e7c0f619a7e1d0",
-    },
-    {
-      type: "avalancheApi",
-      chainId: 43114,
-      address: "0xf3D455D5e756EfceC05C49E5721b539265466bbB",
-      txHash:
-        "0x7790ee646f9cf4d4ec0d2e9dbb4943e606d18bab0e36fe71075b0a8246c6be4e",
-    },
-    {
-      type: "veChainApi",
-      chainId: 100009,
-      address: "0xae4c53b120cba91a44832f875107cbc8fbee185c",
-      txHash:
-        "0x0ace736bc4ad5a25e2493d71fbc3315e422068ecefb3715d86ea85ab0ba26716",
-    },
-    {
-      type: "nodeRealApi",
-      chainId: 56,
-      address: "0xcA11bde05977b3631167028862bE2a173976CA11",
-      txHash:
-        "0xcc0ddf5f791617ba9befce57995dbcb3a202946a1eefa3469742b01a0decdaf2",
-    },
-  ];
-  for (const testCase of testCases) {
-    it(`should run getCreatorTx with ${testCase.type}`, async function () {
-      const sourcifyChainsArray = new ChainRepository(sourcifyChainsMap)
-        .sourcifyChainsArray;
-      const sourcifyChain = sourcifyChainsArray.find(
-        (sourcifyChain) => sourcifyChain.chainId === testCase.chainId,
-      );
-      if (!sourcifyChain) {
-        chai.assert.fail(`No chain for chainId ${testCase.chainId} configured`);
-      }
+  describe("Blockscout PRO API handling for getCreatorTx", function () {
+    const ADDRESS = "0x0000000000000000000000000000000000000001";
+    const PRO_API_KEY = "SECRET_BLOCKSCOUT_PRO_KEY";
+    const INSTANCE_URL = "https://eth.blockscout.com/";
+    let prevProApiKey: string | undefined;
+    let fetchStub: sinon.SinonStub;
 
-      // Don't run if it's an external PR. Etherscan tests need API keys that can't be exposed to external PRs.
-      if (
-        (testCase.type === "etherscanApi" || testCase.type === "veChainApi") &&
-        process.env.CIRCLE_PR_REPONAME !== undefined
-      ) {
-        console.log(`Skipping ${testCase.type} test for external PR`);
-        return;
-      }
+    const createChain = (proApi?: boolean) =>
+      new SourcifyChain({
+        name: "Blockscout Chain",
+        chainId: 1,
+        supported: true,
+        rpcs: [{ rpc: "http://localhost/" }],
+        fetchContractCreationTxUsing: {
+          blockscoutApi: { url: INSTANCE_URL, proApi },
+        },
+      });
 
-      // Skip nodeRealApi test if NODEREAL_API_KEY is not set
-      if (testCase.type === "nodeRealApi" && !process.env.NODEREAL_API_KEY) {
-        console.log(`Skipping nodeRealApi test: NODEREAL_API_KEY not set`);
-        return;
-      }
-
-      // Remove all other fetchContractCreationTxUsing methods except the one we're testing
-      const testChain = Object.create(
-        Object.getPrototypeOf(sourcifyChain),
-        Object.getOwnPropertyDescriptors(sourcifyChain),
-      );
-      if (testChain.fetchContractCreationTxUsing) {
-        testChain.fetchContractCreationTxUsing = {
-          [testCase.type]:
-            testChain.fetchContractCreationTxUsing[testCase.type],
-        };
-      }
-      // Block the getBlockNumber call to block the binary search
-      testChain.getBlockNumber = async () => {
-        throw new Error("Blocked getBlockNumber");
-      };
-
-      const creatorTx = await getCreatorTx(testChain, testCase.address);
-      chai
-        .expect(creatorTx)
-        .equals(testCase.txHash, `Failed for ${testCase.type}`);
+    beforeEach(function () {
+      prevProApiKey = process.env.BLOCKSCOUT_PRO_API_KEY;
+      process.env.BLOCKSCOUT_PRO_API_KEY = PRO_API_KEY;
+      fetchStub = sinon.stub(global, "fetch" as any).resolves({
+        status: 200,
+        json: async () => ({ creation_transaction_hash: "0xabc" }),
+      } as any);
     });
-  }
+
+    afterEach(function () {
+      fetchStub.restore();
+      if (prevProApiKey === undefined)
+        delete process.env.BLOCKSCOUT_PRO_API_KEY;
+      else process.env.BLOCKSCOUT_PRO_API_KEY = prevProApiKey;
+    });
+
+    it("should use the PRO API gateway with the key when proApi is true", async function () {
+      const creatorTx = await getCreatorTx(createChain(true), ADDRESS);
+
+      chai.expect(creatorTx).to.equal("0xabc");
+      chai.expect(fetchStub.calledOnce).to.equal(true);
+      chai
+        .expect(fetchStub.firstCall.args[0])
+        .to.equal(
+          `https://api.blockscout.com/1/api/v2/addresses/${ADDRESS}?apikey=${PRO_API_KEY}`,
+        );
+    });
+
+    it("should use the instance url when proApi is false", async function () {
+      await getCreatorTx(createChain(false), ADDRESS);
+
+      chai.expect(fetchStub.calledOnce).to.equal(true);
+      const calledUrl = fetchStub.firstCall.args[0] as string;
+      chai
+        .expect(calledUrl)
+        .to.equal(`${INSTANCE_URL}/api/v2/addresses/${ADDRESS}`);
+      chai.expect(calledUrl).to.not.include(PRO_API_KEY);
+    });
+
+    it("should use the instance url when proApi is not set", async function () {
+      await getCreatorTx(createChain(), ADDRESS);
+
+      chai.expect(fetchStub.calledOnce).to.equal(true);
+      chai
+        .expect(fetchStub.firstCall.args[0])
+        .to.equal(`${INSTANCE_URL}/api/v2/addresses/${ADDRESS}`);
+    });
+
+    it("should use the instance url when BLOCKSCOUT_PRO_API_KEY is not set", async function () {
+      delete process.env.BLOCKSCOUT_PRO_API_KEY;
+
+      await getCreatorTx(createChain(true), ADDRESS);
+
+      chai.expect(fetchStub.calledOnce).to.equal(true);
+      chai
+        .expect(fetchStub.firstCall.args[0])
+        .to.equal(`${INSTANCE_URL}/api/v2/addresses/${ADDRESS}`);
+    });
+  });
 
   describe("findContractCreationTxByBinarySearch", function () {
     let mockSourcifyChain: SourcifyChain;

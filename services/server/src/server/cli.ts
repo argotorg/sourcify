@@ -20,6 +20,7 @@ import { Server } from "./server";
 import { SolcLocal } from "./services/compiler/local/SolcLocal";
 import { VyperLocal } from "./services/compiler/local/VyperLocal";
 import { FeLocal } from "./services/compiler/local/FeLocal";
+import { SolarLocal } from "./services/compiler/local/SolarLocal";
 
 export const getEtherscanApiKeyForEachChain = (
   chainsMap: SourcifyChainMap,
@@ -34,12 +35,24 @@ export const getEtherscanApiKeyForEachChain = (
     {},
   );
 
+// Chains that the Blockscout PRO API gateway serves, see the blockscoutApi.proApi flag in sourcify-chains
+export const getBlockscoutProApiChainIds = (
+  chainsMap: SourcifyChainMap,
+): string[] =>
+  Object.entries(chainsMap)
+    .filter(
+      ([, { supported, fetchContractCreationTxUsing }]) =>
+        supported && fetchContractCreationTxUsing?.blockscoutApi?.proApi,
+    )
+    .map(([chainId]) => chainId);
+
 // lib-sourcify configuration
+const DEFAULT_IPFS_GATEWAY = "https://ipfs.filebase.io/ipfs/";
 const libSourcifyConfig: LibSourcifyConfig = {};
 if (process.env.IPFS_GATEWAY || process.env.IPFS_GATEWAY_HEADERS) {
   try {
     libSourcifyConfig.ipfsGateway = {
-      url: process.env.IPFS_GATEWAY || "https://ipfs.io/ipfs/",
+      url: process.env.IPFS_GATEWAY || DEFAULT_IPFS_GATEWAY,
       headers: JSON.parse(process.env.IPFS_GATEWAY_HEADERS || "{}"),
     };
   } catch (error) {
@@ -94,6 +107,11 @@ const feRepoPath =
   (config.get("feRepo") as string) || path.join("/tmp", "fe-repo");
 export const fe = new FeLocal(feRepoPath, compilerTimeoutMs);
 
+logger.info("Using local Solar compiler");
+const solarRepoPath =
+  (config.get("solarRepo") as string) || path.join("/tmp", "solar-repo");
+export const solar = new SolarLocal(solarRepoPath, compilerTimeoutMs);
+
 // To print regexes in the config object logs below
 Object.defineProperty(RegExp.prototype, "toJSON", {
   value: RegExp.prototype.toString,
@@ -118,6 +136,7 @@ Object.defineProperty(RegExp.prototype, "toJSON", {
       solc,
       vyper,
       fe,
+      solar,
       chains: sourcifyChainsMap,
       verifyDeprecated: config.get("verifyDeprecated"),
       replaceContract: config.get("replaceContract"),
@@ -134,7 +153,11 @@ Object.defineProperty(RegExp.prototype, "toJSON", {
       solJsonRepoPath,
       vyperRepoPath,
       feRepoPath,
+      solarRepoPath,
       compilerTimeoutMs,
+      similarityFailureCooldownSeconds: config.get<number>(
+        "similarityFailureCooldownSeconds",
+      ),
       workerIdleTimeout: process.env.WORKER_IDLE_TIMEOUT
         ? parseInt(process.env.WORKER_IDLE_TIMEOUT)
         : undefined,
@@ -224,6 +247,10 @@ Object.defineProperty(RegExp.prototype, "toJSON", {
         },
         BlockscoutVerify: {
           defaultApiKey: process.env.BLOCKSCOUT_API_KEY as string,
+          blockscoutProApi: {
+            apiKey: process.env.BLOCKSCOUT_PRO_API_KEY as string,
+            chainIds: getBlockscoutProApiChainIds(sourcifyChainsMap),
+          },
         },
         RoutescanVerify: {
           defaultApiKey: process.env.ROUTESCAN_API_KEY as string,
@@ -252,9 +279,15 @@ Object.defineProperty(RegExp.prototype, "toJSON", {
       (tag: { name?: string }) => tag?.name !== "Private",
     );
   }
-  server.app.get("/api-docs/swagger.json", (req, res) => {
-    res.json(swaggerDocument);
-  });
+  // Also serve the spec at the paths that tools and AI agents commonly try.
+  // We serve it directly instead of redirecting: the server does not know
+  // its public path prefix (/server), and some clients don't follow redirects.
+  server.app.get(
+    ["/api-docs/swagger.json", "/openapi.json", "/v2/openapi.json"],
+    (req, res) => {
+      res.json(swaggerDocument);
+    },
+  );
   server.app.use(
     "/api-docs",
     swaggerUi.serve,

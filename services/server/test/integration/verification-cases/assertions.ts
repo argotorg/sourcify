@@ -3,7 +3,7 @@ import { keccak256 } from "ethers";
 import type { ServerFixture } from "../../helpers/ServerFixture";
 import {
   bytesFromString,
-  getCompilerNameFromLanguage,
+  getCompilerName,
 } from "../../../src/server/services/utils/database-util";
 import { extractSignaturesFromAbi } from "../../../src/server/services/utils/signature-util";
 import crypto from "crypto";
@@ -57,7 +57,7 @@ export async function assertDatabase(
           vc.runtime_metadata_match,
           sm.creation_match as sourcify_creation_match,
           sm.runtime_match as sourcify_runtime_match,
-          sm.metadata,
+          ccm.metadata,
           compiled_runtime_code.code as compiled_runtime_code,
           compiled_creation_code.code as compiled_creation_code,
           compiled_runtime_code.code_hash as compiled_runtime_code_hash,
@@ -91,6 +91,7 @@ export async function assertDatabase(
         LEFT JOIN contract_deployments cd ON cd.id = vc.deployment_id
         LEFT JOIN contracts c ON c.id = cd.contract_id
         LEFT JOIN compiled_contracts cc ON cc.id = vc.compilation_id
+        LEFT JOIN compiled_contracts_metadata ccm ON ccm.compilation_id = vc.compilation_id
         LEFT JOIN code compiled_runtime_code ON compiled_runtime_code.code_hash = cc.runtime_code_hash
         LEFT JOIN code compiled_creation_code ON compiled_creation_code.code_hash = cc.creation_code_hash
         LEFT JOIN code onchain_runtime_code ON onchain_runtime_code.code_hash = c.runtime_code_hash
@@ -135,7 +136,10 @@ export async function assertDatabase(
   chai
     .expect(row.compiler)
     .to.equal(
-      getCompilerNameFromLanguage(testCase.input.stdJsonInput.language),
+      getCompilerName(
+        testCase.input.stdJsonInput.language,
+        testCase.input.compilerVersion,
+      ),
     );
   chai.expect(row.version).to.equal(testCase.input.compilerVersion);
   chai
@@ -406,7 +410,10 @@ export async function assertApiV2Lookup(
   chai
     .expect(res.body.compilation.compiler)
     .to.equal(
-      getCompilerNameFromLanguage(testCase.input.stdJsonInput.language),
+      getCompilerName(
+        testCase.input.stdJsonInput.language,
+        testCase.input.compilerVersion,
+      ),
     );
   chai
     .expect(res.body.compilation.compilerVersion)

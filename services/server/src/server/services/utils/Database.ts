@@ -18,7 +18,7 @@ import type {
 } from "./database-util";
 import {
   bytesFromString,
-  buildStdJsonInputSelector,
+  resolveSelector,
   SIMILARITY_PREFIX_LENGTH_BYTES,
   STORED_PROPERTIES_TO_SELECTORS,
 } from "./database-util";
@@ -168,7 +168,6 @@ export class Database {
           sourcify_matches.created_at,
           sourcify_matches.creation_match,
           sourcify_matches.runtime_match,
-          sourcify_matches.metadata,
           verified_contracts.creation_values,
           verified_contracts.runtime_values,
           verified_contracts.compilation_id,
@@ -180,9 +179,9 @@ export class Database {
         FROM ${this.schema}.sourcify_matches
         JOIN ${this.schema}.verified_contracts ON verified_contracts.id = sourcify_matches.verified_contract_id
         JOIN ${this.schema}.compiled_contracts ON compiled_contracts.id = verified_contracts.compilation_id
-        JOIN ${this.schema}.contract_deployments ON 
-          contract_deployments.id = verified_contracts.deployment_id 
-          AND contract_deployments.chain_id = $1 
+        JOIN ${this.schema}.contract_deployments ON
+          contract_deployments.id = verified_contracts.deployment_id
+          AND contract_deployments.chain_id = $1
           AND contract_deployments.address = $2
         JOIN ${this.schema}.contracts ON contracts.id = contract_deployments.contract_id
         JOIN ${this.schema}.code as onchain_runtime_code ON onchain_runtime_code.code_hash = contracts.runtime_code_hash
@@ -205,26 +204,13 @@ ${
       throw new Error("No properties specified");
     }
 
-    const selectors = properties.map(
-      (property) => STORED_PROPERTIES_TO_SELECTORS[property],
+    const selectors = properties.map((property) =>
+      resolveSelector(property, this.schema),
     );
 
-    const groupByClause =
-      properties.includes("sources") ||
-      properties.includes("std_json_input") ||
-      properties.includes("function_signatures") ||
-      properties.includes("event_signatures") ||
-      properties.includes("error_signatures")
-        ? `GROUP BY sourcify_matches.id,
-        verified_contracts.id,
-        compiled_contracts.id,
-        contract_deployments.id,
-        contracts.id,
-        onchain_runtime_code.code_hash,
-        onchain_creation_code.code_hash,
-        recompiled_runtime_code.code_hash,
-        recompiled_creation_code.code_hash`
-        : "";
+    const metadataRequested = selectors.some((selector) =>
+      selector.includes("compiled_contracts_metadata."),
+    );
 
     return await this.pool.query(
       `
@@ -243,24 +229,12 @@ ${
         LEFT JOIN ${this.schema}.code as recompiled_runtime_code ON recompiled_runtime_code.code_hash = compiled_contracts.runtime_code_hash
         LEFT JOIN ${this.schema}.code as recompiled_creation_code ON recompiled_creation_code.code_hash = compiled_contracts.creation_code_hash
 ${
-  properties.includes("function_signatures") ||
-  properties.includes("event_signatures") ||
-  properties.includes("error_signatures")
+  metadataRequested
     ? `
-        LEFT JOIN ${this.schema}.compiled_contracts_signatures ON compiled_contracts_signatures.compilation_id = compiled_contracts.id
-        LEFT JOIN ${this.schema}.signatures ON signatures.signature_hash_32 = compiled_contracts_signatures.signature_hash_32
+        LEFT JOIN ${this.schema}.compiled_contracts_metadata ON compiled_contracts_metadata.compilation_id = verified_contracts.compilation_id
       `
     : ""
 }
-${
-  properties.includes("sources") || properties.includes("std_json_input")
-    ? `
-        JOIN ${this.schema}.compiled_contracts_sources ON compiled_contracts_sources.compilation_id = compiled_contracts.id
-        LEFT JOIN ${this.schema}.sources ON sources.source_hash = compiled_contracts_sources.source_hash
-      `
-    : ""
-}
-        ${groupByClause}
         `,
       [chain, address],
     );
@@ -307,22 +281,10 @@ ${
   /**
    * Fetches the compilation data needed to re-run a compilation, for a batch of
    * compilation ids in a single round trip.
-   *
-   * - Sources come from a scalar subquery instead of a JOIN + GROUP BY:
-   *   metadata is a `json` column, which cannot be grouped.
-   * - The LATERAL is aliased `sourcify_matches` so the shared selectors that
-   *   reference sourcify_matches.metadata work verbatim.
    */
   async getCompilationsByIds(
     compilationIds: string[],
   ): Promise<QueryResult<GetCompilationsByIdsResult>> {
-    const stdJsonInputSelector = buildStdJsonInputSelector(`(
-        SELECT json_object_agg(compiled_contracts_sources.path, json_build_object('content', sources.content))
-        FROM ${this.schema}.compiled_contracts_sources
-        LEFT JOIN ${this.schema}.sources ON sources.source_hash = compiled_contracts_sources.source_hash
-        WHERE compiled_contracts_sources.compilation_id = compiled_contracts.id
-      )`);
-
     return await this.pool.query(
       `
         SELECT
@@ -332,18 +294,12 @@ ${
           ${STORED_PROPERTIES_TO_SELECTORS["creation_cbor_auxdata"]},
           ${STORED_PROPERTIES_TO_SELECTORS["runtime_cbor_auxdata"]},
           ${STORED_PROPERTIES_TO_SELECTORS["metadata"]},
-          ${stdJsonInputSelector},
+          ${resolveSelector("std_json_input", this.schema)},
           ${STORED_PROPERTIES_TO_SELECTORS["std_json_output"]}
         FROM ${this.schema}.compiled_contracts
         LEFT JOIN ${this.schema}.code as recompiled_runtime_code ON recompiled_runtime_code.code_hash = compiled_contracts.runtime_code_hash
         LEFT JOIN ${this.schema}.code as recompiled_creation_code ON recompiled_creation_code.code_hash = compiled_contracts.creation_code_hash
-        CROSS JOIN LATERAL (
-          SELECT sourcify_matches.metadata
-          FROM ${this.schema}.verified_contracts
-          JOIN ${this.schema}.sourcify_matches ON sourcify_matches.verified_contract_id = verified_contracts.id
-          WHERE verified_contracts.compilation_id = compiled_contracts.id
-          LIMIT 1
-        ) sourcify_matches
+        LEFT JOIN ${this.schema}.compiled_contracts_metadata ON compiled_contracts_metadata.compilation_id = compiled_contracts.id
         WHERE compiled_contracts.id = ANY($1::uuid[])
       `,
       [compilationIds],
@@ -413,20 +369,23 @@ ${
       verified_contract_id,
       runtime_match,
       creation_match,
-      metadata,
       chain_id,
     }: Omit<Tables.SourcifyMatch, "created_at" | "id">,
     poolClient?: PoolClient,
-  ) {
-    await (poolClient || this.pool).query(
+  ): Promise<
+    QueryResult<Pick<Tables.SourcifyMatch, "id"> & { verified_at: string }>
+  > {
+    return await (poolClient || this.pool).query(
       `INSERT INTO ${this.schema}.sourcify_matches (
         verified_contract_id,
         creation_match,
         runtime_match,
-        metadata,
         chain_id
-      ) VALUES ($1, $2, $3, $4, $5)`,
-      [verified_contract_id, creation_match, runtime_match, metadata, chain_id],
+      ) VALUES ($1, $2, $3, $4)
+      RETURNING
+        id,
+        to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as verified_at`,
+      [verified_contract_id, creation_match, runtime_match, chain_id],
     );
   }
 
@@ -438,7 +397,6 @@ ${
       verified_contract_id,
       runtime_match,
       creation_match,
-      metadata,
       chain_id,
     }: Omit<Tables.SourcifyMatch, "created_at" | "id">,
     oldVerifiedContractId: string,
@@ -449,14 +407,12 @@ ${
       verified_contract_id = $1,
       creation_match=$2,
       runtime_match=$3,
-      metadata=$4,
-      chain_id=$5
-    WHERE  verified_contract_id = $6`,
+      chain_id=$4
+    WHERE  verified_contract_id = $5`,
       [
         verified_contract_id,
         creation_match,
         runtime_match,
-        metadata,
         chain_id,
         oldVerifiedContractId,
       ],
@@ -489,18 +445,23 @@ ${
       STORED_PROPERTIES_TO_SELECTORS["address"],
       STORED_PROPERTIES_TO_SELECTORS["verified_at"],
     ];
+    // Page sourcify_matches first, so the joins only read the returned rows
     return await this.pool.query(
       `
     SELECT
       ${selectors.join(", ")}
-    FROM ${this.schema}.sourcify_matches
+    FROM (
+      SELECT id, creation_match, runtime_match, verified_contract_id
+      FROM ${this.schema}.sourcify_matches
+      WHERE sourcify_matches.chain_id = $1
+      ${queryCursorCondition}
+      ${orderBy}
+      LIMIT $2
+    ) sourcify_matches
     JOIN ${this.schema}.verified_contracts ON verified_contracts.id = sourcify_matches.verified_contract_id
     JOIN ${this.schema}.contract_deployments ON
         contract_deployments.id = verified_contracts.deployment_id
-    WHERE sourcify_matches.chain_id = $1
-    ${queryCursorCondition}
     ${orderBy}
-    LIMIT $2
     `,
       values,
     );
@@ -796,6 +757,23 @@ ${
     );
   }
 
+  async insertCompiledContractMetadata(
+    poolClient: PoolClient,
+    { compilation_id, metadata }: Tables.CompiledContractMetadata,
+  ) {
+    // ON CONFLICT DO NOTHING keeps the first submitter's metadata when a
+    // compilation is shared by several verified contracts, consistent with how
+    // compiled_contracts_sources are deduplicated
+    await poolClient.query(
+      `INSERT INTO ${this.schema}.compiled_contracts_metadata (
+        compilation_id,
+        metadata
+      ) VALUES ($1, $2)
+      ON CONFLICT ON CONSTRAINT compiled_contracts_metadata_pkey DO NOTHING`,
+      [compilation_id, metadata],
+    );
+  }
+
   async insertSignatures(
     signatures: Omit<Tables.Signatures, "signature_hash_4">[],
     poolClient?: PoolClient,
@@ -944,7 +922,7 @@ ${
       verified_contracts.runtime_metadata_match,
       verified_contracts.creation_metadata_match,
       sourcify_matches.id as match_id,
-      to_char(sourcify_matches.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as verified_at
+      to_char(verified_contracts.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as verified_at
     FROM ${this.schema}.verification_jobs
     LEFT JOIN ${this.schema}.verification_jobs_ephemeral ON verification_jobs.id = verification_jobs_ephemeral.id
     LEFT JOIN ${this.schema}.verified_contracts ON verification_jobs.verified_contract_id = verified_contracts.id
@@ -968,6 +946,25 @@ ${
       AND verification_jobs.contract_address = $2
     `,
       [chainId, address],
+    );
+  }
+
+  async getRecentFailedSimilarityVerification(
+    chainId: string,
+    address: Bytes,
+    failedAfter: Date,
+  ): Promise<QueryResult<{ completed_at: Date }>> {
+    return await this.pool.query(
+      `SELECT completed_at
+       FROM ${this.schema}.verification_jobs
+       WHERE chain_id = $1
+         AND contract_address = $2
+         AND verification_endpoint LIKE '/v2/verify/similarity/%'
+         AND error_code = 'no_similar_match_found'
+         AND completed_at > $3
+       ORDER BY completed_at DESC
+       LIMIT 1`,
+      [chainId, address, failedAfter],
     );
   }
 
