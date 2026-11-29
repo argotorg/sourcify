@@ -25,6 +25,13 @@ def bundle(source, **settings):
 
 
 class VersionTests(unittest.TestCase):
+    def test_prerelease_spellings(self):
+        for long, short in (("alpha", "a"), ("beta", "b"), ("rc", "rc")):
+            self.assertEqual(
+                compiler_version(f"v0.4.0-{long}.2+commit.1234567"),
+                compiler_version(f"0.4.0{short}2+commit.1234567"),
+            )
+
     def test_mismatched_release_or_commit_fails_without_output(self):
         script = Path(__file__).with_name("recover_layout.py")
         for wrong in ("5.0.0", RELEASE.split("+")[0] + "+commit.deadbeef"):

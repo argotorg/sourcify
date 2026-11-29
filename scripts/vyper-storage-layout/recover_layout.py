@@ -17,7 +17,10 @@ from vyper.cli import vyper_json
 def compiler_version(text):
     match = re.fullmatch(
         r"v?(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?(?:\+commit\.([0-9a-f]{7,40}))?",
-        text.strip().replace("-beta.", "b"),
+        text.strip()
+        .replace("-alpha.", "a")
+        .replace("-beta.", "b")
+        .replace("-rc.", "rc"),
     )
     if not match:
         raise ValueError("unrecognized Vyper version: " + text)

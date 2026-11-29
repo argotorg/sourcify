@@ -854,12 +854,9 @@ components:
                   metadata:
                     type: object
                   storageLayout:
-                    type: object
-                    description: "Storage layout of the contract. Format differs by language: Solidity uses `{storage: [...], types: {...}}`, Vyper uses `{variableName: {type, slot, n_slots}}`."
+                    $ref: "#/components/schemas/ContractStorageLayout"
                   transientStorageLayout:
-                    type: object
-                    nullable: true
-                    description: "Vyper returns the compiler's transient namespace when present and its creation bytecode includes the source integrity hash. Entries contain type, slot and n_slots, and initialized modules may have nested entries."
+                    $ref: "#/components/schemas/ContractTransientStorageLayout"
                   userdoc:
                     type: object
                   devdoc:
@@ -941,10 +938,9 @@ components:
                               devdoc:
                                 type: object
                               storageLayout:
-                                type: object
-                                description: "Storage layout of the contract. Format differs by language: Solidity uses `{storage: [...], types: {...}}`, Vyper uses `{variableName: {type, slot, n_slots}}`."
+                                $ref: "#/components/schemas/ContractStorageLayout"
                               transientStorageLayout:
-                                type: object
+                                $ref: "#/components/schemas/ContractTransientStorageLayout"
                               metadata:
                                 type: string
                                 description: Serialized JSON string
@@ -1420,6 +1416,14 @@ components:
                 message: The verification job with id 461157eb-e4ea-4c5f-9aec-04c56924fd96 was not found
                 errorId: 1ac6b91a-0605-4459-93dc-18f210a70192
   schemas:
+    ContractStorageLayout:
+      type: object
+      nullable: true
+      description: "Solidity returns an ordered storage list and a type table. Vyper maps variable names to entries containing type, slot and n_slots. Initialized modules can contain nested entries."
+    ContractTransientStorageLayout:
+      type: object
+      nullable: true
+      description: "Vyper returns the compiler's transient namespace when present and its creation bytecode includes the source integrity hash. Entries contain type, slot and n_slots, and initialized modules may have nested entries."
     GenericErrorResponse:
       type: object
       title: GenericErrorResponse
