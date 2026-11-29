@@ -276,6 +276,31 @@ describe('historical Solidity storage layouts', () => {
     ]);
   });
 
+  it('preserves omitted and explicit memory locations on 0.4.7 external callback types', async () => {
+    const version = '0.4.7+commit.822622cf';
+    const input: SolidityJsonInput = {
+      language: 'Solidity',
+      sources: {
+        'C.sol': {
+          content:
+            'contract C { function(string) external a; function(string memory) external b; }',
+        },
+      },
+      settings: { outputSelection: { '*': { '': ['legacyAST'] } } },
+    };
+    const output = await solc.compile(version, input);
+    const layout = generateHistoricalSolidityStorageLayout(
+      version,
+      input,
+      output,
+      { path: 'C.sol', name: 'C' },
+    );
+    expect(layout?.storage.map(({ type }) => type)).to.deep.equal([
+      't_function_external_nonpayable(t_string_storage_ptr)returns()',
+      't_function_external_nonpayable(t_string_memory_ptr)returns()',
+    ]);
+  });
+
   it('keeps constant function pointers and uses reproducible IDs on solc 0.4.7', async () => {
     const path = 'Pointers.sol';
     const input: SolidityJsonInput = {

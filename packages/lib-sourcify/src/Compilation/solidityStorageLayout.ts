@@ -442,6 +442,8 @@ class HistoricalStorageLayoutBuilder {
     const semanticType = resolvedTypeString(parameter);
     const astLocation =
       parameter.storageLocation ?? parameter.attributes?.storageLocation;
+    // Historical solc describes an omitted string location in a function type
+    // as a storage pointer, including for external callbacks (0.4.7 and 0.4.11).
     const location =
       astLocation === 'storage' ||
       astLocation === 'memory' ||
