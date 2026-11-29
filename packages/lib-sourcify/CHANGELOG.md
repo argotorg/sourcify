@@ -2,6 +2,41 @@
 
 All notable changes to this project will be documented in this file.
 
+## @ethereum-sourcify/lib-sourcify@3.8.1 - 2026-11-17
+
+- fix(lib-sourcify): require the contract address in the library call protection (#3072)
+- fix: check the deployed code of a factory creation transaction (#3073)
+- Harden input validation for Fe source paths and compiler versions (#3074)
+- Update dependencies
+
+## @ethereum-sourcify/lib-sourcify@3.8.0 - 2026-11-03
+
+- fix: harden source fetching, match transformations and Blockscout key handling (GHSA-q975-797r-6pmw) (#3039)
+- fix(lib-sourcify): verify contracts with libraries compiled with solc < 0.4.10 (#3045)
+- feat: verify contracts compiled with Solar (#3050)
+- Update dependencies
+
+## @ethereum-sourcify/lib-sourcify@3.7.4 - 2026-10-21
+
+- fix(monitor): send each new contract to the server only once (#3027)
+- refactor(lib-sourcify): replace @fairdatasociety/bmt-js with in-house bzzr1 hash (#3019)
+
+## @ethereum-sourcify/lib-sourcify@3.7.3 - 2026-10-05
+
+- fix: replace retired ipfs.io gateway defaults (#2985)
+- fix(lib-sourcify): mark RPCs that answer 401/403 as unhealthy, log RPC errors compactly (#2999)
+- Update dependencies
+
+## @ethereum-sourcify/lib-sourcify@3.7.2 - 2026-09-22
+
+- fix(lib-sourcify): fix infinite loop in ipfsHash for empty input (#2975)
+
+## @ethereum-sourcify/lib-sourcify@3.7.1 - 2026-09-01
+
+- fix(lib-sourcify): find all occurrences of repeated auxdata in bytecode (#2934)
+- Remove blocksScanApi creation-tx fetcher (#2948)
+- fix: fall back to traces when a creation tx creates the verified contract internally (#2946)
+
 ## @ethereum-sourcify/lib-sourcify@3.7.0 - 2026-08-20
 
 - fix(lib-sourcify): drop stale keccak256 when generating auxdata positions (#2876)

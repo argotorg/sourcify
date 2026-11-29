@@ -4,6 +4,7 @@ import type {
   ISolidityCompiler,
   IVyperCompiler,
   IFeCompiler,
+  ISolarCompiler,
   PreRunCompilation,
 } from "@ethereum-sourcify/lib-sourcify";
 import logger from "../../../common/logger";
@@ -27,6 +28,7 @@ import type {
   VerificationJob,
   Match,
   VerificationJobId,
+  Bytes,
   BytesKeccak,
   SimilarityCandidate,
 } from "../../types";
@@ -44,6 +46,19 @@ import type { VerificationErrorCode } from "../../apiv2/errors";
 import { getVerificationErrorMessage } from "../../apiv2/errors";
 import type { VerifyErrorExport } from "../workers/workerTypes";
 import type { PoolClient } from "pg";
+
+// A sourcify_matches row that a verification inserted (not updated), plus
+// the contract name for the log line in storeVerification
+type NewSourcifyMatch = VerifiedContractMinimal &
+  Required<Pick<VerifiedContractMinimal, "matchId" | "verifiedAt">> & {
+    name: string;
+  };
+
+// "0x" gives an empty Buffer, which is truthy
+function bytesOrNull(str: string | undefined): Bytes | null {
+  const bytes = bytesFromString(str);
+  return bytes?.length ? bytes : null;
+}
 
 export class SourcifyDatabaseService
   extends AbstractDatabaseService
@@ -418,6 +433,19 @@ export class SourcifyDatabaseService
     }));
   };
 
+  getRecentFailedSimilarityVerification = async (
+    chainId: string,
+    address: string,
+    failedAfter: Date,
+  ): Promise<Date | null> => {
+    const result = await this.database.getRecentFailedSimilarityVerification(
+      chainId,
+      bytesFromString(address),
+      failedAfter,
+    );
+    return result.rows[0]?.completed_at ?? null;
+  };
+
   async storeVerificationJob(
     startTime: Date,
     chainId: string,
@@ -457,16 +485,21 @@ export class SourcifyDatabaseService
       error_data: error.errorData || null,
     });
 
+    const ephemeral = {
+      recompiled_creation_code: bytesOrNull(error.recompiledCreationCode),
+      recompiled_runtime_code: bytesOrNull(error.recompiledRuntimeCode),
+      onchain_creation_code: bytesOrNull(error.onchainCreationCode),
+      onchain_runtime_code: bytesOrNull(error.onchainRuntimeCode),
+      creation_transaction_hash: bytesOrNull(error.creationTransactionHash),
+    };
+    // Most failed jobs have nothing to keep
+    if (Object.values(ephemeral).every((value) => value === null)) {
+      return;
+    }
+
     await this.database.insertVerificationJobEphemeral({
       id: verificationId,
-      recompiled_creation_code:
-        bytesFromString(error.recompiledCreationCode) || null,
-      recompiled_runtime_code:
-        bytesFromString(error.recompiledRuntimeCode) || null,
-      onchain_creation_code: bytesFromString(error.onchainCreationCode) || null,
-      onchain_runtime_code: bytesFromString(error.onchainRuntimeCode) || null,
-      creation_transaction_hash:
-        bytesFromString(error.creationTransactionHash) || null,
+      ...ephemeral,
     });
   }
 
@@ -524,7 +557,7 @@ export class SourcifyDatabaseService
     }
   }
 
-  // Override this method to include the SourcifyMatch
+  // For an insert, it returns newMatch; the caller logs it after COMMIT.
   async storeVerificationWithPoolClient(
     poolClient: PoolClient,
     verification: VerificationExport,
@@ -532,10 +565,19 @@ export class SourcifyDatabaseService
       verificationId: VerificationJobId;
       finishTime: Date;
     },
-  ): Promise<{ verifiedContractId: Tables.VerifiedContract["id"] }> {
+  ): Promise<{
+    verifiedContractId: Tables.VerifiedContract["id"];
+    newMatch?: NewSourcifyMatch;
+  }> {
     try {
-      const { type, verifiedContractId, oldVerifiedContractId } =
-        await super.insertOrUpdateVerification(verification, poolClient);
+      let newMatch: NewSourcifyMatch | undefined;
+      const {
+        type,
+        verifiedContractId,
+        compilationId,
+        isNewCompilation,
+        oldVerifiedContractId,
+      } = await super.insertOrUpdateVerification(verification, poolClient);
 
       if (type === "insert") {
         if (!verifiedContractId) {
@@ -543,22 +585,29 @@ export class SourcifyDatabaseService
             "VerifiedContractId undefined before inserting sourcify match",
           );
         }
-        await this.database.insertSourcifyMatch(
+        const insertResult = await this.database.insertSourcifyMatch(
           {
             verified_contract_id: verifiedContractId,
             creation_match: verification.status.creationMatch,
             runtime_match: verification.status.runtimeMatch,
-            metadata: verification.compilation.metadata as any,
             chain_id: verification.chainId.toString(),
           },
           poolClient,
         );
-        logger.info("Stored to SourcifyDatabase", {
+        // Logged by storeVerification after the transaction commits
+        newMatch = {
+          match: getTotalMatchLevel(
+            verification.status.creationMatch,
+            verification.status.runtimeMatch,
+          ),
+          creationMatch: toMatchLevel(verification.status.creationMatch),
+          runtimeMatch: toMatchLevel(verification.status.runtimeMatch),
+          chainId: verification.chainId.toString(),
           address: verification.address,
-          chainId: verification.chainId,
-          runtimeMatch: verification.status.runtimeMatch,
-          creationMatch: verification.status.creationMatch,
-        });
+          verifiedAt: insertResult.rows[0].verified_at,
+          matchId: insertResult.rows[0].id,
+          name: verification.compilation.compilationTarget.name,
+        };
       } else if (type === "update") {
         if (!oldVerifiedContractId) {
           throw new Error(
@@ -570,7 +619,6 @@ export class SourcifyDatabaseService
             verified_contract_id: verifiedContractId,
             creation_match: verification.status.creationMatch,
             runtime_match: verification.status.runtimeMatch,
-            metadata: verification.compilation.metadata as any,
             chain_id: verification.chainId.toString(),
           },
           oldVerifiedContractId,
@@ -586,6 +634,16 @@ export class SourcifyDatabaseService
         throw new Error(
           "insertOrUpdateVerifiedContract returned a type that doesn't exist",
         );
+      }
+
+      // Metadata is stored once per compilation, first submitter wins (#2924).
+      // Existing compilations already have their row; Vyper has no metadata.
+      const metadata = verification.compilation.metadata;
+      if (isNewCompilation && metadata) {
+        await this.database.insertCompiledContractMetadata(poolClient, {
+          compilation_id: compilationId,
+          metadata,
+        });
       }
 
       // Update the verification job to be successful
@@ -605,7 +663,7 @@ export class SourcifyDatabaseService
         );
       }
 
-      return { verifiedContractId: verifiedContractId };
+      return { verifiedContractId: verifiedContractId, newMatch };
     } catch (error: any) {
       if (error instanceof ConflictError) {
         logger.warn("Contract already exists in SourcifyDatabase", {
@@ -628,7 +686,7 @@ export class SourcifyDatabaseService
       finishTime: Date;
     },
   ): Promise<void> {
-    const { verifiedContractId } = await this.withTransaction(
+    const { verifiedContractId, newMatch } = await this.withTransaction(
       async (transactionPoolClient) => {
         return await this.storeVerificationWithPoolClient(
           transactionPoolClient,
@@ -637,6 +695,19 @@ export class SourcifyDatabaseService
         );
       },
     );
+
+    // Log only after COMMIT, so every entry is a match that really exists.
+    // Log before the signatures transaction, so a failure there cannot drop it.
+    if (newMatch) {
+      // DO NOT CHANGE this log message or remove or rename its fields. A Cloud
+      // Logging sink ("sourcify-<env>-new-match") filters on the exact message
+      // text and sends each entry to Pub/Sub. The live counter and the "just
+      // verified" feed on sourcify.dev read it through
+      // https://github.com/sourcifyeth/sourcify-live-stats.
+      // Adding a field is safe, because the parser ignores unknown fields.
+      // If you must change it, update the sink filter and the parser there too.
+      logger.info("Stored to SourcifyDatabase", newMatch);
+    }
 
     // Separate transaction because storing the verification should not fail
     // if signatures cannot be stored
@@ -713,6 +784,7 @@ export class SourcifyDatabaseService
       solc: ISolidityCompiler;
       vyper: IVyperCompiler;
       fe: IFeCompiler;
+      solar: ISolarCompiler;
     },
   ): Promise<PreRunCompilation> {
     await this.init();

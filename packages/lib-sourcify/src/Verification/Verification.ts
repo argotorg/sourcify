@@ -18,10 +18,12 @@ import type {
   StringMap,
 } from '../Compilation/CompilationTypes';
 import semver from 'semver';
+import { isSolarVersion } from '@ethereum-sourcify/compilers-types';
 
 import type { Transformation, TransformationValues } from './Transformations';
 import {
   extractAuxdataTransformation,
+  CALL_PROTECTION_GUARD,
   extractCallProtectionTransformation,
   extractConstructorArgumentsTransformation,
   extractImmutablesTransformation,
@@ -169,7 +171,9 @@ export class Verification {
       compiledRuntimeBytecode.length !== this.onchainRuntimeBytecode.length
     ) {
       // Before throwing the bytecode length mismatch error, check for Solidity extra file input bug
-      const solidityBugType = this.handleSolidityExtraFileInputBug();
+      const solidityBugType = isSolarVersion(this.compilation.compilerVersion)
+        ? SolidityBugType.NONE
+        : this.handleSolidityExtraFileInputBug();
       if (solidityBugType === SolidityBugType.EXTRA_FILE_INPUT_BUG) {
         throw new VerificationError({
           code: 'extra_file_input_bug',
@@ -228,8 +232,10 @@ export class Verification {
       });
     }
 
+    // The solc bug workarounds don't apply to Solar
     if (
       this.compilation.language === 'Solidity' &&
+      !isSolarVersion(this.compilation.compilerVersion) &&
       this.runtimeMatch === null
     ) {
       // Handle Solidity extra file input bug
@@ -262,6 +268,7 @@ export class Verification {
             this.address,
             this.creatorTxHash,
             creatorTx,
+            this.onchainRuntimeBytecode,
           );
         this._onchainCreationBytecode = creationBytecode;
         this.txIndex = txReceipt.index;
@@ -396,7 +403,10 @@ export class Verification {
     const settings = compilation.jsonInput.settings;
     const usesCustomYulOptimizerSteps =
       settings.optimizer?.details?.yulDetails?.optimizerSteps !== undefined;
+    // Solar does not have the extra-file-input bug of old solc. Without this
+    // guard, semver.lt would read the solc part of the Solar version.
     const mayHitExtraFileInputBug =
+      !isSolarVersion(compilation.compilerVersion) &&
       settings.optimizer?.enabled &&
       (semver.lt(compilation.compilerVersion, '0.8.22') ||
         usesCustomYulOptimizerSteps);
@@ -555,7 +565,17 @@ export class Verification {
       populatedRecompiledBytecode,
       onchainBytecode,
       linkReferences,
+      this.compilation.compilerVersion,
     );
+    if (librariesTransformationResult.inconsistentLibraries) {
+      logWarn('Library linked to multiple addresses, refusing match', {
+        address: this.address,
+        chainId: this.sourcifyChain.chainId,
+        isCreation,
+        libraries: librariesTransformationResult.inconsistentLibraries,
+      });
+      return result;
+    }
     const libraryMap = librariesTransformationResult.libraryMap;
     populatedRecompiledBytecode =
       librariesTransformationResult.populatedRecompiledBytecode;
@@ -631,7 +651,24 @@ export class Verification {
       extractCallProtectionTransformation(
         this.compilation.runtimeBytecode,
         this.onchainRuntimeBytecode,
+        this.compilation.language,
+        this.address,
       );
+    if (
+      this.compilation.language === 'Solidity' &&
+      callProtectionTransformationResult.transformations.length === 0 &&
+      this.compilation.runtimeBytecode.startsWith(CALL_PROTECTION_GUARD) &&
+      // Onchain code with the zero placeholder is equal to the compiler output.
+      !this.onchainRuntimeBytecode.startsWith(CALL_PROTECTION_GUARD)
+    ) {
+      logWarn(
+        'Onchain code does not start with PUSH20 and the contract address, skipping call protection transformation',
+        {
+          address: this.address,
+          chainId: this.sourcifyChain.chainId,
+        },
+      );
+    }
 
     // Handle immutable references
     const immutablesTransformationResult = extractImmutablesTransformation(

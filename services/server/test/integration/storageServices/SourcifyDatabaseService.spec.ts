@@ -13,6 +13,9 @@ import {
 } from "../../../src/server/services/utils/database-util";
 import { id as keccak256str } from "ethers";
 import { ConflictError } from "../../../src/common/errors/ConflictError";
+import logger from "../../../src/common/logger";
+import type { VerifyErrorExport } from "../../../src/server/services/workers/workerTypes";
+import { v4 as uuidv4 } from "uuid";
 
 use(chaiAsPromised);
 
@@ -216,6 +219,98 @@ describe("SourcifyDatabaseService", function () {
     );
   });
 
+  it("should store metadata once per compilation and keep the first submitter's metadata", async () => {
+    const originalMetadata = MockVerificationExport.compilation.metadata!;
+
+    // Store the original contract. This creates a fresh compiled_contracts row
+    // together with its compiled_contracts_metadata row.
+    await databaseService.storeVerification(MockVerificationExport);
+
+    // A byte-identical sibling: same compiler/version/language and same
+    // bytecodes (so it hits the compiled_contracts dedup constraint), but a
+    // different deployment and different metadata (possible when the compiler
+    // omits the metadata hash from the bytecode,
+    // settings.metadata.bytecodeHash: "none").
+    const siblingVerification = structuredClone(MockVerificationExport);
+    siblingVerification.address = "0x1111111111111111111111111111111111111111";
+    siblingVerification.deploymentInfo.txHash =
+      "0x1111111111111111111111111111111111111111111111111111111111111111";
+    siblingVerification.compilation.metadata = {
+      ...originalMetadata,
+      output: {
+        ...originalMetadata.output,
+        devdoc: { kind: "dev", methods: {}, version: 1 },
+      },
+    };
+
+    await databaseService.storeVerification(siblingVerification);
+
+    // The two verifications must share the single deduplicated compilation.
+    const compiledContractsResult = await databaseService.database.pool.query(
+      "SELECT COUNT(*) as count FROM compiled_contracts",
+    );
+    expect(parseInt(compiledContractsResult.rows[0].count)).to.equal(1);
+
+    // The shared compilation must hold exactly one metadata row: the
+    // original contract's.
+    const compilationMetadataResult = await databaseService.database.pool.query(
+      "SELECT metadata FROM compiled_contracts_metadata",
+    );
+    expect(compilationMetadataResult.rows).to.have.length(1);
+    expect(compilationMetadataResult.rows[0].metadata).to.deep.equal(
+      originalMetadata,
+    );
+  });
+
+  it("should not store a compiled_contracts_metadata row when the compilation has no metadata", async () => {
+    const noMetadataVerification = structuredClone(MockVerificationExport);
+    (noMetadataVerification.compilation as any).metadata = undefined;
+
+    await databaseService.storeVerification(noMetadataVerification);
+
+    const verifiedContractsResult = await databaseService.database.pool.query(
+      "SELECT COUNT(*) as count FROM verified_contracts",
+    );
+    expect(parseInt(verifiedContractsResult.rows[0].count)).to.equal(1);
+
+    const compilationMetadataResult = await databaseService.database.pool.query(
+      "SELECT COUNT(*) as count FROM compiled_contracts_metadata",
+    );
+    expect(parseInt(compilationMetadataResult.rows[0].count)).to.equal(0);
+  });
+
+  it("should log each new match with its matchId after storeVerification", async () => {
+    // Cast because winston's overloaded info() confuses sinon's types
+    const infoSpy = sandbox.spy(logger, "info") as unknown as sinon.SinonSpy<
+      [string, Record<string, unknown>]
+    >;
+
+    await databaseService.storeVerification(MockVerificationExport);
+
+    const sourcifyMatchesResult = await databaseService.database.pool.query(
+      `SELECT id, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as verified_at
+      FROM sourcify_matches`,
+    );
+    expect(sourcifyMatchesResult.rows).to.have.length(1);
+
+    // A Cloud Logging sink filters on this exact message (see storeVerification)
+    const storedLogCalls = infoSpy
+      .getCalls()
+      .filter((call) => call.args[0] === "Stored to SourcifyDatabase");
+    expect(storedLogCalls).to.have.length(1);
+    const logFields = storedLogCalls[0].args[1];
+    expect(logFields).to.deep.equal({
+      match: "exact_match",
+      creationMatch: "exact_match",
+      runtimeMatch: "exact_match",
+      chainId: MockVerificationExport.chainId.toString(),
+      address: MockVerificationExport.address,
+      verifiedAt: sourcifyMatchesResult.rows[0].verified_at,
+      matchId: sourcifyMatchesResult.rows[0].id,
+      name: MockVerificationExport.compilation.compilationTarget.name,
+    });
+  });
+
   it("should still store verification even if signature storage fails", async () => {
     sandbox
       .stub(signatureUtil, "extractSignaturesFromAbi")
@@ -238,5 +333,65 @@ describe("SourcifyDatabaseService", function () {
       "SELECT COUNT(*) as count FROM compiled_contracts_signatures",
     );
     expect(parseInt(contractSignaturesResult.rows[0].count)).to.equal(0);
+  });
+
+  describe("setJobError", () => {
+    const failJob = async (error: Partial<VerifyErrorExport>) => {
+      const verificationId = await databaseService.storeVerificationJob(
+        new Date(),
+        MockVerificationExport.chainId.toString(),
+        MockVerificationExport.address,
+        "/v2/verify",
+      );
+      await databaseService.setJobError(verificationId, new Date(), {
+        customCode: "no_match",
+        errorId: uuidv4(),
+        ...error,
+      });
+      const ephemeral = await databaseService.database.pool.query(
+        "SELECT * FROM verification_jobs_ephemeral WHERE id = $1",
+        [verificationId],
+      );
+      const job = await databaseService.getVerificationJob(verificationId);
+      return { ephemeralRows: ephemeral.rows, error: job?.error };
+    };
+
+    it("should not store an ephemeral row when the error has no bytecodes", async () => {
+      const withoutBytecodes = await failJob({});
+      expect(withoutBytecodes.ephemeralRows).to.have.length(0);
+      expect(withoutBytecodes.error?.customCode).to.equal("no_match");
+
+      // The onchain code of a contract that is not deployed
+      const withEmptyBytecodes = await failJob({
+        onchainRuntimeCode: "0x",
+        onchainCreationCode: "0x",
+      });
+      expect(withEmptyBytecodes.ephemeralRows).to.have.length(0);
+      expect(withEmptyBytecodes.error?.customCode).to.equal("no_match");
+      expect(withEmptyBytecodes.error?.onchainRuntimeCode).to.equal(undefined);
+    });
+
+    it("should store an ephemeral row when the error has bytecodes", async () => {
+      const { ephemeralRows, error } = await failJob({
+        onchainRuntimeCode: "0x6080",
+        recompiledRuntimeCode: "0x6081",
+        onchainCreationCode: "0x",
+      });
+      expect(ephemeralRows).to.have.length(1);
+      expect(ephemeralRows[0].onchain_creation_code).to.equal(null);
+      expect(error).to.include({
+        onchainRuntimeCode: "0x6080",
+        recompiledRuntimeCode: "0x6081",
+      });
+    });
+
+    it("should store an ephemeral row when the error has only a creation transaction hash", async () => {
+      const creationTransactionHash = keccak256str("some transaction");
+      const { ephemeralRows, error } = await failJob({
+        creationTransactionHash,
+      });
+      expect(ephemeralRows).to.have.length(1);
+      expect(error).to.include({ creationTransactionHash });
+    });
   });
 });

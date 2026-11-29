@@ -1,5 +1,8 @@
 import { expect, use } from 'chai';
-import { SolidityMetadataContract } from '../../src/Validation/SolidityMetadataContract';
+import {
+  DEFAULT_IPFS_GATEWAY,
+  SolidityMetadataContract,
+} from '../../src/Validation/SolidityMetadataContract';
 import { id as keccak256str } from 'ethers';
 import nock from 'nock';
 import type { ISolidityCompiler } from '../../src/Compilation/CompilationTypes';
@@ -7,6 +10,7 @@ import type { Metadata } from '@ethereum-sourcify/compilers-types';
 import type { PathContent } from '../../src';
 import { getErrorMessageFromCode } from '../../src';
 import chaiAsPromised from 'chai-as-promised';
+import sinon from 'sinon';
 
 use(chaiAsPromised);
 
@@ -406,7 +410,7 @@ describe('SolidityMetadataContract', () => {
       ipfsMetadata.sources[validSourcePath].urls = [`dweb:/ipfs/${ipfsHash}`];
 
       // Setup mock IPFS response
-      nock('https://ipfs.io')
+      nock(new URL(DEFAULT_IPFS_GATEWAY).origin)
         .get(`/ipfs/${ipfsHash}`)
         .reply(200, validSourceContent);
 
@@ -441,6 +445,49 @@ describe('SolidityMetadataContract', () => {
   describe('fetchMissing', () => {
     afterEach(() => {
       nock.cleanAll();
+      sinon.restore();
+    });
+
+    it('does not fetch a file name that only contains github.com', async () => {
+      const metadata = { ...validMetadata };
+      const fileName = 'http://172.17.0.1:9000/private-endpoint?x=github.com';
+      metadata.sources = {
+        [fileName]: {
+          keccak256: keccak256str(validSourceContent),
+          urls: [],
+        },
+      };
+      const fetchSpy = sinon.spy(global, 'fetch');
+
+      const contract = new SolidityMetadataContract(metadata, []);
+      await expect(contract.fetchMissing()).to.be.eventually.rejectedWith(
+        getErrorMessageFromCode({
+          code: 'missing_source',
+          missingSources: [fileName],
+        }),
+      );
+      expect(fetchSpy.called).to.be.false;
+    });
+
+    it('does not fetch a source without keccak256', async () => {
+      const metadata = { ...validMetadata };
+      const githubPath =
+        'https://github.com/test/repo/blob/main/contracts/Storage.sol';
+      metadata.sources = {
+        [githubPath]: {
+          urls: ['dweb:/ipfs/QmTest'],
+        } as any,
+      };
+      const fetchSpy = sinon.spy(global, 'fetch');
+
+      const contract = new SolidityMetadataContract(metadata, []);
+      await expect(contract.fetchMissing()).to.be.eventually.rejectedWith(
+        getErrorMessageFromCode({
+          code: 'missing_source',
+          missingSources: [githubPath],
+        }),
+      );
+      expect(fetchSpy.called).to.be.false;
     });
 
     it('should fetch missing sources from GitHub', async () => {
@@ -473,7 +520,7 @@ describe('SolidityMetadataContract', () => {
       const ipfsHash = 'QmTest';
       ipfsMetadata.sources[validSourcePath].urls = [`dweb:/ipfs/${ipfsHash}`];
 
-      nock('https://ipfs.io')
+      nock(new URL(DEFAULT_IPFS_GATEWAY).origin)
         .get(`/ipfs/${ipfsHash}`)
         .reply(200, validSourceContent);
 
@@ -491,7 +538,7 @@ describe('SolidityMetadataContract', () => {
       const contract = new SolidityMetadataContract(validMetadata, []);
       expect(Object.keys(contract.missingSources)).to.have.lengthOf(1);
 
-      nock('https://ipfs.io').get(/.*/).reply(404);
+      nock(new URL(DEFAULT_IPFS_GATEWAY).origin).get(/.*/).reply(404);
 
       await expect(contract.fetchMissing()).to.be.eventually.rejectedWith(
         getErrorMessageFromCode({
@@ -499,6 +546,37 @@ describe('SolidityMetadataContract', () => {
           missingSources: [validSourcePath],
         }),
       );
+    });
+  });
+
+  describe('tryToFindPerfectMetadata', () => {
+    it('should not hang on a whitespace-only source', async () => {
+      const whitespaceContent = '\n';
+      const metadata = {
+        ...validMetadata,
+        sources: {
+          [validSourcePath]: {
+            keccak256: keccak256str(whitespaceContent),
+            urls: ['dweb:/ipfs/QmPlaceholder'],
+          },
+        },
+      };
+      const contract = new SolidityMetadataContract(metadata, [
+        { path: validSourcePath, content: whitespaceContent },
+      ]);
+      expect(contract.foundSources[validSourcePath]).to.equal(
+        whitespaceContent,
+      );
+
+      // Any runtime bytecode with a Solidity cbor auxdata works.
+      // The ipfs hash in it does not need to match.
+      const runtimeBytecode =
+        '0x6080604052' +
+        `a2646970667358221220${'11'.repeat(32)}64736f6c63430008110033`;
+
+      await expect(
+        contract.tryToFindPerfectMetadata(runtimeBytecode),
+      ).to.eventually.equal(false);
     });
   });
 

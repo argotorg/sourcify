@@ -9,8 +9,10 @@ import {
   toQuantity,
 } from 'ethers';
 import { logDebug, logInfo, logWarn } from '../logger';
+import { getHttpStatus, isAuthFailure, summarizeRpcError } from './rpcErrors';
 import type {
   CallFrame,
+  FactoryCreationData,
   FetchContractCreationTxMethods,
   FetchRequestRPC,
   SourcifyChainInstance,
@@ -33,7 +35,29 @@ export function createFetchRequest(rpc: FetchRequestRPC): FetchRequest {
   return ethersFetchReq;
 }
 
-export class RpcFailure extends Error {}
+export class RpcFailure extends Error {
+  /** The code of the original error, e.g. 'SERVER_ERROR' */
+  code?: string;
+  /** The HTTP status of the original error, if the RPC answered with one */
+  status?: number;
+
+  constructor(message: string, original?: unknown) {
+    super(message);
+    if (typeof original === 'object' && original !== null) {
+      const { code } = original as { code?: unknown };
+      if (typeof code === 'string') {
+        this.code = code;
+      }
+      this.status = getHttpStatus(original);
+    }
+  }
+}
+
+/** An HTTP 401 or 403 response. Marks the RPC as unhealthy, except for trace calls. */
+export class RpcAuthFailure extends RpcFailure {}
+
+/** A conclusive negative answer that no other RPC can change, e.g. the tx provably doesn't create the expected contract. Stops the RPC retry loop. */
+export class DefinitiveError extends Error {}
 
 export type SourcifyChainMap = {
   [chainId: string]: SourcifyChain;
@@ -153,6 +177,10 @@ export class SourcifyChain {
         maskedUrl: rpc.maskedUrl,
         chainId: this.chainId,
         previousFailures: rpc.health.consecutiveFailures,
+        failedForMs:
+          rpc.health.failingSince !== undefined
+            ? Date.now() - rpc.health.failingSince
+            : undefined,
       });
     }
     rpc.health = {
@@ -172,12 +200,15 @@ export class SourcifyChain {
       86_400_000, // 24 hours
     ];
 
+    const now = Date.now();
     if (!rpc.health) {
       rpc.health = { consecutiveFailures: 0 };
     }
+    if (rpc.health.consecutiveFailures === 0) {
+      rpc.health.failingSince = now;
+    }
     rpc.health.consecutiveFailures++;
 
-    const now = Date.now();
     const backoffIndex = Math.min(
       rpc.health.consecutiveFailures - 1,
       BACKOFF_SCHEDULE.length - 1,
@@ -193,8 +224,12 @@ export class SourcifyChain {
     }>,
     operationName: string,
   ): Promise<T> {
+    // Counts the RPCs that cannot serve this call because they are blocked or failed.
+    // If this equals the number of RPCs, the chain has no healthy RPC left.
+    let unhealthyRpcs = 0;
     for (const rpc of this.rpcs) {
       if (!rpc.provider || this.isRpcBlocked(rpc)) {
+        unhealthyRpcs++;
         continue;
       }
 
@@ -215,20 +250,29 @@ export class SourcifyChain {
           return result;
         }
       } catch (error) {
+        if (error instanceof DefinitiveError) {
+          throw error;
+        }
         if (error instanceof RpcFailure) {
+          this.recordRpcFailure(rpc);
+          unhealthyRpcs++;
           logWarn('RPC operation failed, marking as unhealthy', {
             operation: operationName,
             maskedUrl: rpc.maskedUrl,
             chainId: this.chainId,
-            error,
+            error: summarizeRpcError(error),
+            consecutiveFailures: rpc.health?.consecutiveFailures,
+            failingForMs:
+              rpc.health?.failingSince !== undefined
+                ? Date.now() - rpc.health.failingSince
+                : undefined,
           });
-          this.recordRpcFailure(rpc);
           continue;
         }
 
         logInfo('RPC operation threw error', {
           operation: operationName,
-          error,
+          error: summarizeRpcError(error),
           maskedUrl: rpc.maskedUrl,
           chainId: this.chainId,
         });
@@ -237,9 +281,14 @@ export class SourcifyChain {
       }
     }
 
-    logInfo('All RPCs failed or are blocked', {
+    // Warn only if no RPC is healthy. If an RPC answered without the data,
+    // or threw an error that is not an RPC failure, the cause is the request, not the RPCs.
+    const log = unhealthyRpcs === this.rpcs.length ? logWarn : logInfo;
+    log('All RPCs failed or are blocked', {
       operation: operationName,
       chainId: this.chainId,
+      unhealthyRpcs,
+      totalRpcs: this.rpcs.length,
     });
     throw new Error(
       `All RPCs failed or are blocked for ${operationName} on chain ${this.chainId}`,
@@ -265,6 +314,8 @@ export class SourcifyChain {
       ]);
     } catch (err) {
       // The code 'SERVER_ERROR' shouldn't be used here because it can be returned if a block is not published yet
+      // The exception is an HTTP 401 or 403 response. These statuses do not depend on the request content,
+      // so they cannot be the answer for a block that is not published yet.
       if (
         (err as EthersError)?.code === 'TIMEOUT' ||
         (err as EthersError)?.code === 'NETWORK_ERROR'
@@ -272,6 +323,14 @@ export class SourcifyChain {
         throw new RpcFailure(
           (err as EthersError)?.message ||
             'RPC failure: Ethers timeout or network error',
+          err,
+        );
+      }
+      if (isAuthFailure(err)) {
+        throw new RpcAuthFailure(
+          (err as EthersError)?.shortMessage ||
+            'RPC failure: server rejected the request with 401 or 403',
+          err,
         );
       }
       throw err;
@@ -349,28 +408,44 @@ export class SourcifyChain {
     creatorTxHash: string,
     address: string,
   ): Promise<string> => {
+    const { creationBytecode } = await this.getCreationDataForFactory(
+      creatorTxHash,
+      address,
+    );
+    return creationBytecode;
+  };
+
+  /**
+   * Fetches the creation bytecode of a factory contract and the runtime bytecode
+   * that the creation deployed, from the traces of the creation transaction.
+   */
+  getCreationDataForFactory = async (
+    creatorTxHash: string,
+    address: string,
+  ): Promise<FactoryCreationData> => {
     // TODO: Alternative methods e.g. getting from Coleslaw. Not only traces.
     return this.getRpcDataViaTraceType(
       (rpc, creatorTxHash, address) =>
-        this.extractCreationBytecodeFromParityTraceProvider(
+        this.extractCreationDataFromParityTraceProvider(
           rpc,
           creatorTxHash,
           address,
         ),
       (rpc, creatorTxHash, address) =>
-        this.extractCreationBytecodeFromGethTraceProvider(
+        this.extractCreationDataFromGethTraceProvider(
           rpc,
           creatorTxHash,
           address,
         ),
-      `getCreationBytecodeForFactory(${creatorTxHash}, ${address})`,
+      `getCreationDataForFactory(${creatorTxHash}, ${address})`,
       creatorTxHash,
       address,
     );
   };
 
   /**
-   * Tries to fetch all created contracts for a block with the available methods.
+   * Tries to fetch the addresses that contracts created (factory deploys) in a block with the available methods.
+   * Top-level deploys (a tx with no `to`) are not returned: callers find them in the block's transactions.
    */
   getCreatedAddressesFromBlockTraces = async (
     blockNumber: number,
@@ -415,13 +490,17 @@ export class SourcifyChain {
           const result = await parityStyleMethod(rpc, ...args);
           return { result };
         } catch (e: any) {
-          if (e instanceof RpcFailure) {
+          // A 401 or 403 can apply to the trace method only, so it must not block the RPC.
+          if (
+            (e instanceof RpcFailure && !(e instanceof RpcAuthFailure)) ||
+            e instanceof DefinitiveError
+          ) {
             throw e;
           }
           logInfo('Failed to fetch from parity traces', {
             maskedProviderUrl: rpc.maskedUrl,
             chainId: this.chainId,
-            error: e.message,
+            error: summarizeRpcError(e),
             ...args,
           });
           return { tryNext: true };
@@ -438,13 +517,17 @@ export class SourcifyChain {
           const result = await gethStyleMethod(rpc, ...args);
           return { result };
         } catch (e: any) {
-          if (e instanceof RpcFailure) {
+          // A 401 or 403 can apply to the trace method only, so it must not block the RPC.
+          if (
+            (e instanceof RpcFailure && !(e instanceof RpcAuthFailure)) ||
+            e instanceof DefinitiveError
+          ) {
             throw e;
           }
           logInfo('Failed to fetch from geth traces', {
             maskedProviderUrl: rpc.maskedUrl,
             chainId: this.chainId,
-            error: e.message,
+            error: summarizeRpcError(e),
             ...args,
           });
           return { tryNext: true };
@@ -456,6 +539,29 @@ export class SourcifyChain {
   };
 
   /**
+   * Returns a predicate telling whether a Parity style trace reverted, either itself
+   * or through an ancestor frame (a `traceAddress` prefix), whose revert also discards it.
+   */
+  private buildParityRevertedCheck(traces: any[]) {
+    const failedFrames = new Set(
+      traces
+        .filter((trace) => trace.error)
+        .map(
+          (trace) =>
+            `${trace.transactionHash ?? ''}:${(trace.traceAddress ?? []).join('.')}`,
+        ),
+    );
+    return (trace: any): boolean => {
+      const traceAddress: number[] = trace.traceAddress ?? [];
+      for (let i = 0; i <= traceAddress.length; i++) {
+        const frameKey = `${trace.transactionHash ?? ''}:${traceAddress.slice(0, i).join('.')}`;
+        if (failedFrames.has(frameKey)) return true;
+      }
+      return false;
+    };
+  }
+
+  /**
    * For Parity style traces `trace_transaction`
    * Extracts the creation bytecode from the traces of a transaction
    */
@@ -464,6 +570,24 @@ export class SourcifyChain {
     creatorTxHash: string,
     address: string,
   ): Promise<string> => {
+    const { creationBytecode } =
+      await this.extractCreationDataFromParityTraceProvider(
+        rpc,
+        creatorTxHash,
+        address,
+      );
+    return creationBytecode;
+  };
+
+  /**
+   * For Parity style traces `trace_transaction`
+   * Extracts the creation bytecode and the deployed runtime bytecode from the traces of a transaction
+   */
+  private extractCreationDataFromParityTraceProvider = async (
+    rpc: SourcifyRpcWithProvider,
+    creatorTxHash: string,
+    address: string,
+  ): Promise<FactoryCreationData> => {
     if (!rpc.provider) throw new Error('No provider found in rpc');
     const provider = rpc.provider;
 
@@ -484,16 +608,24 @@ export class SourcifyChain {
       );
     }
 
-    const createTraces = traces.filter((trace: any) => trace.type === 'create');
+    const isReverted = this.buildParityRevertedCheck(traces);
+    // Reverted creates never deployed anything; old OpenEthereum nodes also omit `result` on them
+    const createTraces = traces.filter(
+      (trace: any) => trace.type === 'create' && !isReverted(trace),
+    );
     // This line makes sure the tx in question is indeed for the contract being verified and not a random tx.
     const contractTrace = createTraces.find(
       (trace) =>
-        (trace.result.address as string).toLowerCase() ===
+        (trace.result?.address as string | undefined)?.toLowerCase() ===
         address.toLowerCase(),
     );
     if (!contractTrace) {
-      throw new Error(
-        `Provided tx ${creatorTxHash} does not create the expected contract ${address}. Created contracts by this tx: ${createTraces.map((t) => t.result.address).join(', ')}`,
+      // The trace is immutable, so no other RPC can answer differently
+      throw new DefinitiveError(
+        `Provided tx ${creatorTxHash} does not create the expected contract ${address}. Created contracts by this tx: ${createTraces
+          .map((t) => t.result?.address)
+          .filter(Boolean)
+          .join(', ')}`,
       );
     }
     logDebug('Found contract bytecode in traces', {
@@ -501,16 +633,25 @@ export class SourcifyChain {
       creatorTxHash,
       chainId: this.chainId,
     });
-    if (contractTrace.action.init) {
-      return contractTrace.action.init as string;
-    } else {
+    const creationBytecode = contractTrace.action?.init;
+    if (!creationBytecode || typeof creationBytecode !== 'string') {
       throw new Error('.action.init not found in traces');
     }
+    // A plain Error lets the next RPC try
+    const deployedRuntimeBytecode = contractTrace.result?.code;
+    if (
+      !deployedRuntimeBytecode ||
+      typeof deployedRuntimeBytecode !== 'string'
+    ) {
+      throw new Error('.result.code not found in traces');
+    }
+    return { creationBytecode, deployedRuntimeBytecode };
   };
 
   /**
    * For Parity style traces `trace_block`
-   * Extracts the all created addresses from the traces of a block
+   * Extracts the addresses that contracts created (factory deploys) from the traces of a block.
+   * Top-level deploys (a tx with no `to`) are not returned: callers find them in the block's transactions.
    */
   extractCreatedAddressesFromParityTraceProvider = async (
     rpc: SourcifyRpcWithProvider,
@@ -536,9 +677,19 @@ export class SourcifyChain {
       );
     }
 
+    const isReverted = this.buildParityRevertedCheck(traces);
     const createdAddresses: Record<string, string[]> = {};
     for (const trace of traces) {
       if (trace.type !== 'create') continue;
+      // An empty traceAddress is the root frame of the tx, i.e. a top-level deploy.
+      // The Geth path skips it too, because it starts from the root frame's `calls`.
+      if (
+        Array.isArray(trace.traceAddress) &&
+        trace.traceAddress.length === 0
+      ) {
+        continue;
+      }
+      if (isReverted(trace)) continue;
       if (!trace.result || !trace.result.address || !trace.transactionHash) {
         logWarn('Found create trace with missing data, skipping.', {
           blockNumber,
@@ -571,6 +722,24 @@ export class SourcifyChain {
     creatorTxHash: string,
     address: string,
   ): Promise<string> => {
+    const { creationBytecode } =
+      await this.extractCreationDataFromGethTraceProvider(
+        rpc,
+        creatorTxHash,
+        address,
+      );
+    return creationBytecode;
+  };
+
+  /**
+   * For Geth style traces `debug_traceTransaction`
+   * Extracts the creation bytecode and the deployed runtime bytecode from the traces of a transaction
+   */
+  private extractCreationDataFromGethTraceProvider = async (
+    rpc: SourcifyRpcWithProvider,
+    creatorTxHash: string,
+    address: string,
+  ): Promise<FactoryCreationData> => {
     if (!rpc.provider) throw new Error('No provider found in rpc');
     const provider = rpc.provider;
 
@@ -582,7 +751,7 @@ export class SourcifyChain {
       rpc.maskedUrl,
     );
 
-    if (traces?.calls instanceof Array && traces.calls.length > 0) {
+    if (traces?.type) {
       logDebug('Fetched tx traces for creation tx hash', {
         creatorTxHash,
         maskedProviderUrl: rpc.maskedUrl,
@@ -594,9 +763,10 @@ export class SourcifyChain {
       );
     }
 
+    // The root frame is included: for a direct deployment it is itself the CREATE of the contract
     const createCalls: CallFrame[] = [];
     this.findCreateInDebugTraceTransactionCalls(
-      traces.calls as CallFrame[],
+      [traces as CallFrame],
       createCalls,
     );
 
@@ -608,21 +778,35 @@ export class SourcifyChain {
 
     // A call can have multiple contracts created. We need the one that matches the address we are verifying.
     const ourCreateCall = createCalls.find(
-      (createCall) => createCall.to.toLowerCase() === address.toLowerCase(),
+      (createCall) => createCall.to?.toLowerCase() === address.toLowerCase(),
     );
 
     if (!ourCreateCall) {
-      throw new Error(
+      // The trace is immutable, so no other RPC can answer differently
+      throw new DefinitiveError(
         `No CREATE or CREATE2 call found for the address ${address} in the traces of ${creatorTxHash} on RPC ${rpc.maskedUrl} and chain ${this.chainId}`,
       );
     }
 
-    return ourCreateCall.input;
+    const creationBytecode = ourCreateCall.input;
+    if (!creationBytecode || typeof creationBytecode !== 'string') {
+      throw new Error('.input not found in the CREATE frame of the traces');
+    }
+    // A plain Error lets the next RPC try
+    const deployedRuntimeBytecode = ourCreateCall.output;
+    if (
+      !deployedRuntimeBytecode ||
+      typeof deployedRuntimeBytecode !== 'string'
+    ) {
+      throw new Error('.output not found in the CREATE frame of the traces');
+    }
+    return { creationBytecode, deployedRuntimeBytecode };
   };
 
   /**
    * For Geth style traces `debug_traceBlockByNumber`
-   * Extracts the all created addresses from the traces of a block
+   * Extracts the addresses that contracts created (factory deploys) from the traces of a block.
+   * Top-level deploys (a tx with no `to`) are not returned: callers find them in the block's transactions.
    */
   extractCreatedAddressesFromGethTraceProvider = async (
     rpc: SourcifyRpcWithProvider,
@@ -695,9 +879,13 @@ export class SourcifyChain {
     createCalls: CallFrame[],
   ) {
     calls.forEach((call) => {
+      // A reverted frame deployed nothing, including in its subcalls
+      if (call?.error) return;
       if (call?.type === 'CREATE' || call?.type === 'CREATE2') {
         createCalls.push(call);
-      } else if (call?.calls?.length > 0) {
+      }
+      // A created contract's constructor can itself create contracts
+      if (call?.calls?.length > 0) {
         this.findCreateInDebugTraceTransactionCalls(call.calls, createCalls);
       }
     });
@@ -837,6 +1025,7 @@ export class SourcifyChain {
     address: string,
     transactionHash: string,
     creatorTx?: TransactionResponse,
+    onchainRuntimeBytecode?: string,
   ): Promise<{
     creationBytecode: string;
     txReceipt: TransactionReceipt;
@@ -845,31 +1034,52 @@ export class SourcifyChain {
     if (!creatorTx) creatorTx = await this.getTx(transactionHash);
 
     let creationBytecode;
-    // Non null txreceipt.contractAddress means that the contract was created with an EOA
-    if (txReceipt.contractAddress !== null) {
-      // Compare case-insensitively: the receipt's contractAddress is checksummed
-      // on some RPCs, while the caller may pass a lowercase address, and a pure
-      // `!==` would spuriously reject a genuine match.
-      if (txReceipt.contractAddress.toLowerCase() !== address.toLowerCase()) {
-        // we need to check if this contract creation tx actually yields the same contract address https://github.com/argotorg/sourcify/issues/887
-        throw new Error(
-          `Address of the contract being verified ${address} doesn't match the address ${txReceipt.contractAddress} created by this transaction ${transactionHash}`,
-        );
-      }
+    // Compare case-insensitively: the receipt's contractAddress is checksummed
+    // on some RPCs, while the caller may pass a lowercase address, and a pure
+    // `!==` would spuriously reject a genuine match.
+    if (
+      txReceipt.contractAddress !== null &&
+      txReceipt.contractAddress.toLowerCase() === address.toLowerCase()
+    ) {
+      // The tx deployed this contract directly, so its input data is the creation bytecode
       creationBytecode = creatorTx.data;
-      logDebug(`Contract ${address} created with an EOA`);
+      logDebug(`Contract ${address} created directly by the transaction`);
     } else {
-      // Else, contract was created with a factory
+      // The contract was created by an internal CREATE: either the tx called a factory
+      // (contractAddress === null), or the tx deployed another contract whose constructor
+      // created this one (contractAddress set but different, https://github.com/argotorg/sourcify/issues/2932).
+      // Both need traces, which also check that the tx actually created this contract
+      // and not a random one (https://github.com/argotorg/sourcify/issues/887).
       if (!this.traceSupport) {
+        if (txReceipt.contractAddress !== null) {
+          throw new Error(
+            `Transaction ${transactionHash} directly created contract ${txReceipt.contractAddress}, not the contract being verified ${address}. Either the transaction hash is wrong or the contract was created by an internal transaction, which can't be checked because chain ${this.chainId} doesn't have trace support`,
+          );
+        }
         throw new Error(
           `No trace support for chain ${this.chainId}. No other method to get the creation bytecode`,
         );
       }
-      logDebug(`Contract ${address} created with a factory. Fetching traces`);
-      creationBytecode = await this.getCreationBytecodeForFactory(
-        transactionHash,
-        address,
+      logDebug(
+        `Contract ${address} not created directly by the transaction, fetching traces`,
       );
+      const {
+        creationBytecode: factoryCreationBytecode,
+        deployedRuntimeBytecode,
+      } = await this.getCreationDataForFactory(transactionHash, address);
+      // An address can get new code after its contract is removed.
+      // Then this tx did not create the contract that is at the address now.
+      const currentRuntimeBytecode =
+        onchainRuntimeBytecode ?? (await this.getBytecode(address));
+      if (
+        deployedRuntimeBytecode.toLowerCase() !==
+        currentRuntimeBytecode.toLowerCase()
+      ) {
+        throw new Error(
+          `Transaction ${transactionHash} deployed different code at ${address} than the code that is at this address now`,
+        );
+      }
+      creationBytecode = factoryCreationBytecode;
     }
 
     logInfo('Fetched creation bytecode', {

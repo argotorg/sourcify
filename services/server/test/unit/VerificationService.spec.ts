@@ -2,14 +2,20 @@ import { VerificationService } from "../../src/server/services/VerificationServi
 import nock from "nock";
 import fs from "fs";
 import path from "path";
+import os from "os";
 import { expect } from "chai";
 import { findSolcPlatform } from "@ethereum-sourcify/compilers";
 import config from "config";
 import { rimrafSync } from "rimraf";
+import { getWorkerPoolThreadCounts } from "../../src/server/services/VerificationService";
 import { StorageService } from "../../src/server/services/StorageService";
 import { RWStorageIdentifiers } from "../../src/server/services/storageServices/identifiers";
 import sinon from "sinon";
-import type { EtherscanResult } from "@ethereum-sourcify/lib-sourcify";
+import type {
+  EtherscanResult,
+  SourcifyChainMap,
+} from "@ethereum-sourcify/lib-sourcify";
+import { SimilarityRecentlyFailedError } from "../../src/server/apiv2/errors";
 import { testS3Bucket, testS3Path } from "../helpers/S3ClientMock";
 import { MockVerificationExport } from "../helpers/mocks";
 
@@ -52,6 +58,111 @@ describe("VerificationService", function () {
 
     return mockStorageService;
   }
+
+  describe("similarity failure cooldown configuration", () => {
+    function createService(cooldownSeconds: number) {
+      const storage = createMockStorageService("similarity-job");
+      const getBytecode = sandbox.stub().resolves("0x" + "60".repeat(100));
+      storage.performServiceOperation
+        .withArgs("getRecentFailedSimilarityVerification")
+        .resolves(null);
+      storage.performServiceOperation
+        .withArgs("getSimilarityCandidateIdsByRuntimeCode")
+        .resolves([]);
+      verificationService = new VerificationService(
+        {
+          sourcifyChainMap: {
+            "1": {
+              getBytecode,
+              getSourcifyChainObj: () => ({
+                chainId: 1,
+                name: "Test",
+                rpcs: [],
+                supported: true,
+              }),
+            },
+          } as unknown as SourcifyChainMap,
+          solcRepoPath: config.get("solcRepo"),
+          solJsonRepoPath: config.get("solJsonRepo"),
+          vyperRepoPath: config.get("vyperRepo"),
+          feRepoPath: config.get("feRepo"),
+          solarRepoPath: config.get("solarRepo"),
+          similarityFailureCooldownSeconds: cooldownSeconds,
+        },
+        storage,
+      );
+      return { storage, getBytecode };
+    }
+
+    it("should honour a configured cooldown before fetching bytecode", async () => {
+      const now = Date.now();
+      sandbox.useFakeTimers({ now, toFake: ["Date"] });
+      const { storage, getBytecode } = createService(15);
+      storage.performServiceOperation
+        .withArgs("getRecentFailedSimilarityVerification")
+        .resolves(new Date(now - 10000));
+      let error: unknown;
+      try {
+        await verificationService.verifyFromSimilarityViaWorker(
+          "/v2/verify/similarity/1/address",
+          "1",
+          "address",
+        );
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).to.be.instanceOf(SimilarityRecentlyFailedError);
+      expect(
+        (error as SimilarityRecentlyFailedError).retryAfterSeconds,
+      ).to.equal(5);
+      expect(getBytecode.called).to.be.false;
+      expect(storage.performServiceOperation.calledWith("storeVerificationJob"))
+        .to.be.false;
+    });
+
+    it("should disable the cooldown without querying failure history when configured to zero", async () => {
+      const { storage, getBytecode } = createService(0);
+      const id = await verificationService.verifyFromSimilarityViaWorker(
+        "/v2/verify/similarity/1/address",
+        "1",
+        "address",
+      );
+      expect(id).to.equal("similarity-job");
+      expect(getBytecode.calledOnce).to.be.true;
+      expect(
+        storage.performServiceOperation.calledWith(
+          "getRecentFailedSimilarityVerification",
+        ),
+      ).to.be.false;
+      await Promise.all(verificationService["runningTasks"]);
+    });
+
+    it("should report at least 1 second if the cooldown expires during the history lookup", async () => {
+      const now = Date.now();
+      const clock = sandbox.useFakeTimers({ now, toFake: ["Date"] });
+      const { storage } = createService(1);
+      storage.performServiceOperation
+        .withArgs("getRecentFailedSimilarityVerification")
+        .callsFake(async () => {
+          clock.tick(1);
+          return new Date(now - 999);
+        });
+      let error: unknown;
+      try {
+        await verificationService.verifyFromSimilarityViaWorker(
+          "/v2/verify/similarity/1/address",
+          "1",
+          "address",
+        );
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).to.be.instanceOf(SimilarityRecentlyFailedError);
+      expect(
+        (error as SimilarityRecentlyFailedError).retryAfterSeconds,
+      ).to.equal(1);
+    });
+  });
 
   function mockWorkerPoolError(verificationService: VerificationService) {
     const workerPoolStub = sandbox.stub(
@@ -113,6 +224,7 @@ describe("VerificationService", function () {
         solJsonRepoPath: config.get("solJsonRepo"),
         vyperRepoPath: config.get("vyperRepo"),
         feRepoPath: config.get("feRepo"),
+        solarRepoPath: config.get("solarRepo"),
       },
       new StorageService({
         enabledServices: {
@@ -141,6 +253,54 @@ describe("VerificationService", function () {
     });
   });
 
+  it("should compute integer thread counts for the worker pool", function () {
+    for (const availableParallelism of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const { minThreads, maxThreads } =
+        getWorkerPoolThreadCounts(availableParallelism);
+      expect(Number.isInteger(minThreads)).to.be.true;
+      expect(Number.isInteger(maxThreads)).to.be.true;
+      expect(minThreads).to.be.at.least(1);
+      expect(maxThreads).to.be.at.least(minThreads);
+    }
+    expect(getWorkerPoolThreadCounts(1)).to.deep.equal({
+      minThreads: 1,
+      maxThreads: 2,
+    });
+    expect(getWorkerPoolThreadCounts(5)).to.deep.equal({
+      minThreads: 2,
+      maxThreads: 8,
+    });
+  });
+
+  it("should not stop and start idle workers with an odd number of CPUs", async function () {
+    sandbox.stub(os, "availableParallelism").returns(5);
+    // The constructor uses 4 CPUs in CI
+    sandbox.stub(process, "env").value({ ...process.env, CI: "false" });
+    verificationService = new VerificationService(
+      {
+        initCompilers: false,
+        sourcifyChainMap: {},
+        solcRepoPath: config.get("solcRepo"),
+        solJsonRepoPath: config.get("solJsonRepo"),
+        vyperRepoPath: config.get("vyperRepo"),
+        feRepoPath: config.get("feRepo"),
+        solarRepoPath: config.get("solarRepo"),
+        workerIdleTimeout: 20,
+      },
+      createMockStorageService("no-job"),
+    );
+    const workerPool = verificationService["workerPool"];
+    let workersCreated = 0;
+    let workersDestroyed = 0;
+    workerPool.on("workerCreate", () => workersCreated++);
+    workerPool.on("workerDestroy", () => workersDestroyed++);
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+
+    expect(workersDestroyed).to.equal(0);
+    expect(workersCreated).to.equal(workerPool.options.minThreads);
+  });
+
   it("should handle workerPool.run errors and set job error as internal_error", async function () {
     const verificationId = "test-verification-id";
     const mockStorageService = createMockStorageService(verificationId);
@@ -153,6 +313,7 @@ describe("VerificationService", function () {
         solJsonRepoPath: config.get("solJsonRepo"),
         vyperRepoPath: config.get("vyperRepo"),
         feRepoPath: config.get("feRepo"),
+        solarRepoPath: config.get("solarRepo"),
       },
       mockStorageService,
     );
@@ -214,6 +375,7 @@ describe("VerificationService", function () {
         solJsonRepoPath: config.get("solJsonRepo"),
         vyperRepoPath: config.get("vyperRepo"),
         feRepoPath: config.get("feRepo"),
+        solarRepoPath: config.get("solarRepo"),
         debugDataS3Config: {
           bucket: testS3Bucket,
           region: "test-region",
@@ -270,6 +432,7 @@ describe("VerificationService", function () {
         solJsonRepoPath: config.get("solJsonRepo"),
         vyperRepoPath: config.get("vyperRepo"),
         feRepoPath: config.get("feRepo"),
+        solarRepoPath: config.get("solarRepo"),
         debugDataS3Config: {
           bucket: testS3Bucket,
           region: "test-region",

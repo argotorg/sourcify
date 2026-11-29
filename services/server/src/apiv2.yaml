@@ -10,6 +10,8 @@ paths:
 
         There are no "single file" or "multi-part" verification endpoints because those are essentially wrappers around the Solidity compiler's JSON interface. The verification frontend can provide files and settings options to resemble these.
 
+        Solidity contracts compiled with [Solar](https://github.com/paradigmxyz/solar) use the same Solidity standard JSON input. Set `compilerVersion` to the version that `SOLC_WRAPPER=1 solar --version` reports, e.g. `0.8.38+commit.e7a91fc7.solar.0.3.0`. Sourcify then compiles with that Solar release. Sourcify also supports the Solar build that Foundry v1.9.0 bundles, `0.8.38+commit.a2b44354.solar.0.3.0-dev`, which `forge build --use solar` uses. Solar is only supported on this endpoint.
+
         You can optionally pass the `creationTransactionHash` to make Sourcify reliably fetching the creation bytecode. Otherwise, it will try to fetch it itself which is dependent on external services.
 
         **Note**: The `outputSelection` field in the `stdJsonInput.settings` will be overridden during verification to ensure all necessary artifacts are generated.
@@ -108,6 +110,12 @@ paths:
         deployed contract's runtime bytecode must be at least 75 bytes long. Shorter bytecode —
         for example EIP-1167 minimal proxies, which are 45 bytes — is rejected with a `400` response
         and `customCode: bytecode_too_short_for_similarity`.
+
+        After a job finishes with `no_similar_match_found`, requests for the same chain and address
+        are rejected during a configurable cooldown (10 minutes by default) with a `429` response,
+        `customCode: similarity_recently_failed`, and a `Retry-After` header in seconds.
+        Other failures do not trigger this cooldown. A new candidate or changed deployment can
+        become verifiable during the cooldown; retry after it expires.
       operationId: verify-similarity
       parameters:
         - $ref: "#/components/parameters/chainId"
@@ -147,7 +155,13 @@ paths:
                     message: Contract 0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512 on chain 31337 is already verified with runtimeMatch and creationMatch both being exact matches.
                     errorId: 23aaf52e-168a-4cfa-8463-65ddfb792efc
         "429":
-          description: The contract is already being verified
+          description: The contract is already being verified or a recent similarity verification found no match
+          headers:
+            Retry-After:
+              description: Seconds until the recent no-match cooldown expires; only present for similarity_recently_failed
+              schema:
+                type: integer
+                minimum: 1
           content:
             application/json:
               schema:
@@ -157,6 +171,11 @@ paths:
                   value:
                     customCode: duplicate_verification_request
                     message: Contract 0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512 on chain 31337 is already being verified.
+                    errorId: 23aaf52e-168a-4cfa-8463-65ddfb792efc
+                similarity_recently_failed:
+                  value:
+                    customCode: similarity_recently_failed
+                    message: Similarity verification for this contract recently found no match. Retry after the cooldown expires.
                     errorId: 23aaf52e-168a-4cfa-8463-65ddfb792efc
         "500":
           $ref: "#/components/responses/InternalServerErrorResponse"
@@ -169,6 +188,8 @@ paths:
         Endpoint to get the status of a verification job.
 
         Alternatively you can directly check the verification status of a contract with with chainId+address at `GET /v2/contract/{chainId}/{address}`
+
+        Sourcify keeps a verification job for 90 days. After that, this endpoint returns `404`.
       operationId: verification-status
       parameters:
         - $ref: "#/components/parameters/verificationId"
@@ -188,12 +209,14 @@ paths:
 
         To get other details one can either list the fields requested in the `fields` query param or ask all fields but omit several with `omit`. To get everything just pass `fields=all`.
 
+        **Request only the fields that you need.** `fields=all` returns every field, including all source files and the full standard JSON input and output. It is the most expensive request on this endpoint. Do not use `fields=all` or `stdJsonInput` in loops. To collect data for many contracts, use the [Parquet export](https://docs.sourcify.dev/docs/repository/download-dataset/) or the [BigQuery dataset](https://docs.sourcify.dev/docs/bigquery/) instead.
+
         **Available fields:**
 
         - `matchId` – unique match ID
         - `creationMatch` – creation bytecode match status (`match`, `exact_match`, or `null`)
         - `runtimeMatch` – runtime bytecode match status (`match`, `exact_match`, or `null`)
-        - `verifiedAt` – ISO 8601 timestamp of when the contract was verified
+        - `verifiedAt` – ISO 8601 timestamp of when the current match was verified. If a later verification upgrades the match (for example from `match` to `exact_match`), this timestamp changes to the time of that verification.
         - `abi` – contract ABI
         - `metadata` – Solidity compiler metadata object
         - `sources` – map of source file paths to their content
@@ -218,14 +241,14 @@ paths:
       parameters:
         - name: fields
           in: query
-          description: Comma-separated list of fields to include in the response. Can also be `all` to return every available field. See the endpoint description for the full list of available fields.
+          description: Comma-separated list of fields to include in the response. Can also be `all` to return every available field. See the endpoint description for the full list of available fields. `all` includes all source files and the full standard JSON input and output, so it is expensive. Do not use `all` in loops. Request only the fields that you need.
           allowReserved: true
           schema:
             type: string
             example: "abi,metadata,creationBytecode.onchainBytecode,deployment.blockNumber,compilation"
         - name: omit
           in: query
-          description: Comma seperated fields to NOT include in the response. All fields except matching ones will be returned. Can't be used simultanously with `fields`.
+          description: Comma seperated fields to NOT include in the response. All fields except matching ones will be returned. Can't be used simultanously with `fields`. A short `omit` list returns almost every field, so it costs almost as much as `fields=all`. Do not use `omit` in loops. Use `fields` to request only what you need.
           allowReserved: true
           schema:
             type: string
@@ -408,7 +431,7 @@ components:
 
                   Must include the `language` field inside the stdJsonInput object. Currently supports Solidity, Vyper, and Fe.
 
-                  Only top-level fields that Sourcify stores are accepted: `language`, `sources`, `settings`, and `storage_layout_overrides` (Vyper).
+                  Only top-level fields that Sourcify stores are accepted: `language`, `sources`, `settings`, and `storage_layout_overrides` (Vyper). Sourcify removes the fields that Foundry build info adds (`version`, `allowPaths`, `basePath`, `includePaths`), so the `input` of a Foundry build info can be sent as it is.
               compilerVersion:
                 $ref: "#/components/schemas/CompilerVersion"
               contractIdentifier:
@@ -573,6 +596,30 @@ components:
                         }
                 compilerVersion: "26.0.0-alpha.10"
                 contractIdentifier: "src/lib.fe:Counter"
+            Solidity Contract compiled with Solar:
+              value:
+                stdJsonInput:
+                  language: Solidity
+                  sources:
+                    "contracts/Storage.sol":
+                      content: |
+                        // SPDX-License-Identifier: MIT
+                        pragma solidity ^0.8.0;
+
+                        contract Storage {
+                            uint256 number;
+
+                            function setNumber(uint256 newNumber) public {
+                                number = newNumber;
+                            }
+                        }
+                  settings:
+                    optimizer:
+                      enabled: true
+                      runs: 200
+                    evmVersion: cancun
+                compilerVersion: "0.8.38+commit.e7a91fc7.solar.0.3.0"
+                contractIdentifier: "contracts/Storage.sol:Storage"
     MetadataVerificationRequest:
       description: ""
       content:
@@ -786,6 +833,7 @@ components:
                         $ref: "#/components/schemas/Language"
                       compiler:
                         type: string
+                        description: "The compiler: `solc`, `solar`, `vyper` or `fe`. Solar compiles Solidity, so `language` is `Solidity` for both `solc` and `solar`."
                         example: "solc"
                       compilerVersion:
                         allOf:
@@ -1396,11 +1444,16 @@ components:
     CompilerVersion:
       type: string
       title: CompilerVersion
-      # Pattern accepts both Solidity and Vyper version formats:
-      # We need to be permissive here because Vyper versions are named inconsistently.
-      # - Solidity: 0.8.7+commit.e28d00a7 (8-char commit hash)
-      # - Vyper: v0.3.10, 0.3.8+commit.036f1536, v0.4.1rc1, etc.
-      pattern: '^v?\d+\.\d+\.\d+.*$'
+      # The pattern accepts the version formats of all supported compilers:
+      # - Solidity: 0.8.7+commit.e28d00a7, 0.8.27-nightly.2024.5.1+commit.e5a2e4e0
+      # - Vyper: v0.3.10, 0.3.8+commit.036f1536, v0.4.1rc1, 0.1.0-beta.16+commit.5e4a94a
+      # - Fe: 26.0.0-alpha.10
+      # - Solar: 0.8.38+commit.e7a91fc7.solar.0.3.0 (emulated solc version, Solar commit and version)
+      # It rejects "/" and a second "+". The suffix after the patch number must not start
+      # with a digit. This keeps the match linear in time.
+      description: "The compiler version. For Solar, the solc-compatible version that Solar reports, e.g. `0.8.38+commit.e7a91fc7.solar.0.3.0`."
+      maxLength: 128
+      pattern: '^v?\d+\.\d+\.\d+([A-Za-z.-][0-9A-Za-z.-]*)?(\+[0-9A-Za-z.-]+)?$'
       example: "0.8.7+commit.e28d00a7"
     Keccak256:
       type: string
@@ -1826,6 +1879,8 @@ components:
         - ZeppelinOSProxy
         - MaticProxy
         - SequenceWalletProxy
+        - LivepeerManagerProxy
+        - AragonAppProxy
         - null
       title: ProxyType
     VerificationJob:
