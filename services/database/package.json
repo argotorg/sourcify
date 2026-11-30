@@ -1,6 +1,6 @@
 {
   "name": "sourcify-database",
-  "version": "2.16.0",
+  "version": "2.16.1",
   "private": true,
   "description": "The Sourcify database",
   "main": "index.js",
@@ -20,7 +20,7 @@
   "license": "MIT",
   "dependencies": {
     "commander": "14.0.3",
-    "dbmate": "2.37.0",
+    "dbmate": "2.38.1",
     "dotenv": "16.6.1",
     "ethers": "6.17.0",
     "pg": "8.23.1"

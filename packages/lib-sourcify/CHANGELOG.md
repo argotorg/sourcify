@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## @ethereum-sourcify/lib-sourcify@3.8.2 - 2026-11-30
+
+- Update dependencies
+
 ## @ethereum-sourcify/lib-sourcify@3.8.1 - 2026-11-17
 
 - fix(lib-sourcify): require the contract address in the library call protection (#3072)
