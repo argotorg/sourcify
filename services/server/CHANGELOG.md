@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## sourcify-server@4.4.1 - 2026-11-30
+
+- fix(server): do not exit at startup when an explorer chain list request fails (#3083)
+- Update dependencies
+
 ## sourcify-server@4.4.0 - 2026-11-17
 
 - fix(server): cool down recently failed similarity verification jobs (#3002)
