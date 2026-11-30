@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## @ethereum-sourcify/bytecode-utils@1.7.2 - 2026-11-30
+
+- Update dependencies
+
 ## @ethereum-sourcify/bytecode-utils@1.7.1 - 2026-11-17
 
 - Update dependencies
