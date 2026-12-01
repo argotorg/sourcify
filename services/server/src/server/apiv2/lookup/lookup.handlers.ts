@@ -26,6 +26,8 @@ interface ListContractsRequest extends Request {
   };
 }
 
+const MAX_LIST_LIMIT = 200;
+
 type ListContractsResponse = TypedResponse<{
   results: VerifiedContractMinimal[];
 }>;
@@ -46,7 +48,11 @@ export async function listContractsEndpoint(
     "getContractsByChainId",
     [
       req.params.chainId,
-      parseInt(req.query.limit || "200"),
+      // The OpenAPI validator sets the same range. This is a second guard.
+      Math.min(
+        Math.max(parseInt(req.query.limit || "") || MAX_LIST_LIMIT, 1),
+        MAX_LIST_LIMIT,
+      ),
       req.query.sort === "desc" || !req.query.sort,
       req.query.afterMatchId,
     ],

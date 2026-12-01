@@ -15,6 +15,9 @@ import { StatusCodes } from "http-status-codes";
 import { SourcifyChain } from "@ethereum-sourcify/lib-sourcify";
 import { LOCAL_CHAINS } from "../../../src/sourcify-chains";
 import Sinon from "sinon";
+import http from "http";
+import net from "net";
+import type { AddressInfo } from "net";
 
 chai.use(chaiHttp);
 
@@ -583,5 +586,79 @@ describe("/private/verify-deprecated", function () {
 
     chai.expect(onchainRuntimeHex).to.equal(deprecatedMessage);
     chai.expect(onchainCreationHex).to.equal(deprecatedMessage);
+  });
+});
+
+describe("/private authentication", function () {
+  const serverFixture = new ServerFixture();
+  let httpServer: http.Server;
+  let port: number;
+
+  // Sends a raw request line. HTTP clients normalize the request target.
+  const request = (requestLine: string, token?: string): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const body = JSON.stringify({ level: "debug" });
+      const socket = net.connect(port, "127.0.0.1");
+      let data = "";
+      socket.on("data", (chunk) => (data += chunk));
+      socket.on("error", reject);
+      socket.on("close", () => resolve(parseInt(data.split(" ")[1])));
+      socket.write(
+        `${requestLine} HTTP/1.1\r\nHost: localhost\r\n` +
+          (token ? `Authorization: Bearer ${token}\r\n` : "") +
+          "Content-Type: application/json\r\n" +
+          `Content-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+    });
+
+  before(function (done) {
+    httpServer = http.createServer(serverFixture.server.app).listen(0, () => {
+      port = (httpServer.address() as AddressInfo).port;
+      done();
+    });
+  });
+
+  after(function (done) {
+    httpServer.close(done);
+  });
+
+  it("should accept a request with the private token", async function () {
+    chai
+      .expect(
+        await request("POST /private/change-log-level", "sourcify-test-token"),
+      )
+      .to.equal(StatusCodes.OK);
+  });
+
+  it("should refuse a request without the private token", async function () {
+    for (const path of [
+      "/private/change-log-level",
+      "/private/replace-contract",
+      "/private/verify-deprecated",
+    ]) {
+      chai
+        .expect(await request(`POST ${path}`), path)
+        .to.equal(StatusCodes.UNAUTHORIZED);
+      chai
+        .expect(await request(`POST ${path}`, "wrong-token"), path)
+        .to.equal(StatusCodes.UNAUTHORIZED);
+    }
+  });
+
+  it("should refuse a request target that is not in origin form", async function () {
+    for (const path of [
+      "/private/change-log-level",
+      "/private/replace-contract",
+      "/private/verify-deprecated",
+    ]) {
+      for (const target of [`http://localhost${path}`, `${path}#`]) {
+        chai
+          .expect(await request(`POST ${target}`), target)
+          .to.equal(StatusCodes.BAD_REQUEST);
+      }
+    }
+    chai
+      .expect(await request("GET http://localhost/v2/contracts/1?limit=99999"))
+      .to.equal(StatusCodes.BAD_REQUEST);
   });
 });

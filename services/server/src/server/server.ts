@@ -14,6 +14,11 @@ import { asyncLocalStorage } from "../common/async-context";
 // local imports
 import logger, { setLogLevel } from "../common/logger";
 import routes from "./routes";
+import {
+  isValidPrivateToken,
+  privateAuth,
+  requireOriginFormTarget,
+} from "./apiPrivate/auth";
 import genericErrorHandler from "../common/errors/GenericErrorHandler";
 import { Services } from "./services/services";
 import type { StorageServiceOptions } from "./services/StorageService";
@@ -225,6 +230,8 @@ export class Server {
       next();
     });
 
+    this.app.use(requireOriginFormTarget);
+
     this.app.use(
       OpenApiValidator.middleware({
         apiSpec: path.join(__dirname, "..", "openapi.yaml"),
@@ -237,16 +244,11 @@ export class Server {
         validateSecurity: {
           handlers: {
             // Auth Handler for the /private/** endpoints
-            BearerAuth: (req) => {
-              const authHeader = req.headers["authorization"];
-              // This is a placeholder token. In a real application, use a more secure method for managing and validating tokens.
-              const token = authHeader && authHeader.split(" ")[1];
-
-              if (!options.sourcifyPrivateToken) {
-                return false;
-              }
-              return token === options.sourcifyPrivateToken;
-            },
+            BearerAuth: (req) =>
+              isValidPrivateToken(
+                req.headers["authorization"],
+                options.sourcifyPrivateToken,
+              ),
           },
         },
         $refParser: {
@@ -260,6 +262,8 @@ export class Server {
     // Assuming the client ip is 2.2.2.2, reverse proxy 192.168.1.5
     // for the case "X-Forwarded-For: 2.2.2.2, 192.168.1.5", we want 2.2.2.2 to be used
     this.app.set("trust proxy", true);
+
+    this.app.use("/private", privateAuth(options.sourcifyPrivateToken));
 
     this.app.use("/", routes);
 
