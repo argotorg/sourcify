@@ -1,6 +1,7 @@
 import { expect, use } from 'chai';
 import {
   DEFAULT_IPFS_GATEWAY,
+  FETCH_MISSING_DEADLINE_MS,
   SolidityMetadataContract,
 } from '../../src/Validation/SolidityMetadataContract';
 import { id as keccak256str } from 'ethers';
@@ -532,6 +533,56 @@ describe('SolidityMetadataContract', () => {
       expect(contract.foundSources[validSourcePath]).to.equal(
         validSourceContent,
       );
+    });
+
+    it('does not fetch an IPFS URL with an invalid CID', async () => {
+      const fetchSpy = sinon.spy(
+        async () => new Response(validSourceContent, { status: 200 }),
+      );
+      sinon.replace(global, 'fetch', fetchSpy as unknown as typeof fetch);
+
+      for (const cid of [
+        '../api/v0/id',
+        'QmTest/../../admin',
+        'QmTest?filename=x',
+        'QmTest#fragment',
+        '%2e%2e%2fadmin',
+        '',
+      ]) {
+        const metadata = { ...validMetadata };
+        metadata.sources = {
+          [validSourcePath]: {
+            ...validMetadata.sources[validSourcePath],
+            urls: [`dweb:/ipfs/${cid}`],
+          },
+        };
+        const contract = new SolidityMetadataContract(metadata, []);
+        await expect(contract.fetchMissing(), cid).to.be.eventually.rejected;
+      }
+      expect(fetchSpy.called).to.be.false;
+    });
+
+    it('does not start a fetch after the deadline', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['Date'] });
+      const fetchSpy = sinon.spy(async () => {
+        clock.tick(FETCH_MISSING_DEADLINE_MS * 0.6);
+        return new Response(null, { status: 404 });
+      });
+      sinon.replace(global, 'fetch', fetchSpy as unknown as typeof fetch);
+
+      const metadata = { ...validMetadata };
+      metadata.sources = {};
+      for (const name of ['A.sol', 'B.sol', 'C.sol']) {
+        metadata.sources[name] = {
+          ...validMetadata.sources[validSourcePath],
+          urls: ['dweb:/ipfs/QmTest'],
+        };
+      }
+      const contract = new SolidityMetadataContract(metadata, []);
+      expect(Object.keys(contract.missingSources)).to.have.lengthOf(3);
+
+      await expect(contract.fetchMissing()).to.be.eventually.rejected;
+      expect(fetchSpy.callCount).to.equal(2);
     });
 
     it('should throw error when sources cannot be fetched', async () => {
