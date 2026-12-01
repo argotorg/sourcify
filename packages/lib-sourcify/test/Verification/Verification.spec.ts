@@ -1319,7 +1319,7 @@ library MathLib {
 
     it('refuses a match when the call protection immutable of a viaIR library is not the contract address', async () => {
       const content = `// SPDX-License-Identifier: MIT
-pragma solidity 0.8.19;
+pragma solidity 0.8.26;
 
 library Counter {
     function increment(uint256[] storage values) external {
@@ -1327,17 +1327,18 @@ library Counter {
     }
 }
 `;
+      // The optimizer is off. With the optimizer on, a mismatch gives the extra_file_input_bug error.
       const jsonInput = {
         language: 'Solidity',
         sources: { 'Counter.sol': { content } },
         settings: {
           viaIR: true,
-          optimizer: { enabled: true, runs: 200 },
+          optimizer: { enabled: false, runs: 200 },
           outputSelection: { '*': { '*': ['*'] } },
         },
       } as unknown as SolidityJsonInput;
       const makeCompilation = () =>
-        new SolidityCompilation(solc, '0.8.19+commit.7dd6d404', jsonInput, {
+        new SolidityCompilation(solc, '0.8.26+commit.8a97fa7a', jsonInput, {
           name: 'Counter',
           path: 'Counter.sol',
         });
