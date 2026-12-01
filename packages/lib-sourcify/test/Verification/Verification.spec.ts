@@ -1401,6 +1401,94 @@ contract LinkedTwice {
         .to.eventually.be.rejectedWith()
         .and.have.property('code', 'no_match');
     });
+
+    it('refuses a match when one immutable has different values', async () => {
+      const content = `// SPDX-License-Identifier: MIT
+pragma solidity 0.8.19;
+
+contract Owned {
+    address public immutable owner;
+
+    constructor(address _owner) {
+        owner = _owner;
+    }
+
+    function withdraw() external {
+        require(msg.sender == owner, "not owner");
+        payable(owner).transfer(address(this).balance);
+    }
+}
+`;
+      const jsonInput = {
+        language: 'Solidity',
+        sources: { 'Owned.sol': { content } },
+        settings: {
+          optimizer: { enabled: false, runs: 200 },
+          outputSelection: { '*': { '*': ['*'] } },
+        },
+      } as unknown as SolidityJsonInput;
+      const makeCompilation = () =>
+        new SolidityCompilation(solc, '0.8.19+commit.7dd6d404', jsonInput, {
+          name: 'Owned',
+          path: 'Owned.sol',
+        });
+
+      const compiled = makeCompilation();
+      await compiled.compile();
+      const [astId, references] = Object.entries(
+        compiled.immutableReferences,
+      )[0];
+      expect(references.length).to.be.greaterThan(1);
+
+      // Patch the immutable by hand, like a deployer with raw bytecode could
+      const setImmutable = (owners: string[]) => {
+        let bytecode = compiled.runtimeBytecode;
+        references.forEach((ref, i) => {
+          const start = ref.start * 2 + 2;
+          bytecode =
+            bytecode.slice(0, start) +
+            owners[Math.min(i, owners.length - 1)]
+              .slice(2)
+              .toLowerCase()
+              .padStart(ref.length * 2, '0') +
+            bytecode.slice(start + ref.length * 2);
+        });
+        return bytecode;
+      };
+      const ownerA = '0x1111111111111111111111111111111111111111';
+      const ownerB = '0x2222222222222222222222222222222222222222';
+
+      // Control: each reference has the same owner
+      const consistentAddress = await deployRuntimeBytecode(
+        setImmutable([ownerA]),
+      );
+      const consistent = new Verification(
+        makeCompilation(),
+        sourcifyChainHardhat,
+        consistentAddress,
+      );
+      await consistent.verify();
+      expectVerification(consistent, {
+        status: { runtimeMatch: 'perfect', creationMatch: null },
+      });
+      expect(
+        consistent.transformations.runtime.values.immutables,
+      ).to.deep.equal({ [astId]: '0x' + ownerA.slice(2).padStart(64, '0') });
+
+      // The first reference has another owner than the other references
+      const inconsistentAddress = await deployRuntimeBytecode(
+        setImmutable([ownerB, ownerA]),
+      );
+      const inconsistent = new Verification(
+        makeCompilation(),
+        sourcifyChainHardhat,
+        inconsistentAddress,
+      );
+      await expect(inconsistent.verify())
+        .to.eventually.be.rejectedWith()
+        .and.have.property('code', 'no_match');
+      expect(inconsistent.status.runtimeMatch).to.be.null;
+    });
   });
 
   describe('Immutable Contract Verification', () => {

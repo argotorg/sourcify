@@ -677,6 +677,14 @@ export class Verification {
       this.compilation.immutableReferences,
       this.compilation.auxdataStyle,
     );
+    if (immutablesTransformationResult.inconsistentImmutables) {
+      logWarn('Immutable with multiple values, refusing match', {
+        address: this.address,
+        chainId: this.sourcifyChain.chainId,
+        immutables: immutablesTransformationResult.inconsistentImmutables,
+      });
+      return;
+    }
 
     const matchBytecodesResult = await this.matchBytecodes(
       false,
