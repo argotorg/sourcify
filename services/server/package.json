@@ -47,11 +47,11 @@
   },
   "homepage": "https://github.com/argotorg/sourcify#readme",
   "dependencies": {
-    "@aws-sdk/client-s3": "3.1165.0",
+    "@aws-sdk/client-s3": "3.1170.0",
     "@ethereum-sourcify/bytecode-utils": "^1.7.2",
     "@ethereum-sourcify/compilers": "^1.4.2",
     "@ethereum-sourcify/lib-sourcify": "^3.8.2",
-    "@google-cloud/cloud-sql-connector": "1.12.1",
+    "@google-cloud/cloud-sql-connector": "1.13.0",
     "@shazow/whatsabi": "0.30.0",
     "@solidity-parser/parser": "0.20.2",
     "bunyan": "1.8.15",
