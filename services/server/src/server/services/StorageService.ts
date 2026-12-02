@@ -112,6 +112,14 @@ export interface RWStorageService extends WStorageService {
     finishTime: Date,
     verifiedContractId: string,
   ): Promise<void>;
+  needsImmutableProxyCreationData?(
+    chainId: string,
+    address: string,
+  ): Promise<boolean>;
+  getExactMatchVerifiedContractId?(
+    chainId: string,
+    address: string,
+  ): Promise<string | undefined>;
 }
 
 export interface EnabledServices {

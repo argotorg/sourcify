@@ -367,6 +367,7 @@ ${
   /**
    * Query for looking for all sourcify matches for a given address on all chains.
    * This is used for the /v2/contract/allChains/{address} endpoint.
+   * A stored immutable proxy is in the result when its implementation is verified, as in the lookup.
    */
   async getSourcifyMatchesAllChains(
     address: Bytes,
@@ -385,6 +386,23 @@ ${
       FROM ${this.schema}.contract_deployments
       JOIN ${this.schema}.verified_contracts ON verified_contracts.deployment_id = contract_deployments.id
       JOIN ${this.schema}.sourcify_matches ON sourcify_matches.verified_contract_id = verified_contracts.id
+      WHERE contract_deployments.address = $1
+      UNION ALL
+      SELECT
+        sourcify_matches.id,
+        implementation_matches.creation_match,
+        implementation_matches.runtime_match,
+        ${STORED_PROPERTIES_TO_SELECTORS["address"]},
+        contract_deployments.chain_id,
+        to_char(sourcify_matches.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as verified_at
+      FROM ${this.schema}.contract_deployments
+      JOIN ${this.schema}.verified_immutable_proxies ON verified_immutable_proxies.deployment_id = contract_deployments.id
+      JOIN ${this.schema}.sourcify_matches ON sourcify_matches.verified_immutable_proxy_id = verified_immutable_proxies.id
+      JOIN ${this.schema}.contract_deployments implementation_deployments ON
+        implementation_deployments.chain_id = contract_deployments.chain_id
+        AND implementation_deployments.address = verified_immutable_proxies.implementation_address
+      JOIN ${this.schema}.verified_contracts implementation_contracts ON implementation_contracts.deployment_id = implementation_deployments.id
+      JOIN ${this.schema}.sourcify_matches implementation_matches ON implementation_matches.verified_contract_id = implementation_contracts.id
       WHERE contract_deployments.address = $1
       `,
       [address],
@@ -562,22 +580,34 @@ ${
   }
 
   async getImmutableProxyByChainAddress(
-    poolClient: PoolClient,
     chain: number,
     address: Bytes,
+    poolClient?: PoolClient,
   ): Promise<
     QueryResult<
       Pick<Tables.VerifiedImmutableProxy, "id"> &
         Pick<Tables.ContractDeployment, "transaction_hash">
     >
   > {
-    return await poolClient.query(
+    return await (poolClient || this.pool).query(
       `SELECT verified_immutable_proxies.id, contract_deployments.transaction_hash
       FROM ${this.schema}.contract_deployments
       JOIN ${this.schema}.verified_immutable_proxies ON verified_immutable_proxies.deployment_id = contract_deployments.id
       WHERE contract_deployments.chain_id = $1
         AND contract_deployments.address = $2
       LIMIT 1`,
+      [chain, address],
+    );
+  }
+
+  // Held until the end of the transaction of poolClient
+  async lockAddressForTransaction(
+    poolClient: PoolClient,
+    chain: number,
+    address: Bytes,
+  ): Promise<void> {
+    await poolClient.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended(concat($1::bigint, ':', encode($2::bytea, 'hex')), 0))`,
       [chain, address],
     );
   }

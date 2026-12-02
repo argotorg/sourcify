@@ -15,21 +15,16 @@ CREATE TABLE verified_immutable_proxies (
 -- Metadata-only. Without DROP DEFAULT, the BIGSERIAL default fills the column of a proxy row.
 ALTER TABLE sourcify_matches ALTER COLUMN verified_contract_id DROP NOT NULL;
 ALTER TABLE sourcify_matches ALTER COLUMN verified_contract_id DROP DEFAULT;
-ALTER TABLE sourcify_matches ADD COLUMN verified_immutable_proxy_id bigint;
-
--- NOT VALID and then VALIDATE, as in 20260527085037: the scan does not need the strong lock.
+-- No scan: the foreign key of a new column with no default is valid at once.
 ALTER TABLE sourcify_matches
-    ADD CONSTRAINT sourcify_matches_verified_immutable_proxy_id_fk
-    FOREIGN KEY (verified_immutable_proxy_id) REFERENCES verified_immutable_proxies (id)
-    ON UPDATE RESTRICT ON DELETE RESTRICT NOT VALID;
-ALTER TABLE sourcify_matches
-    VALIDATE CONSTRAINT sourcify_matches_verified_immutable_proxy_id_fk;
+    ADD COLUMN verified_immutable_proxy_id bigint
+    CONSTRAINT sourcify_matches_verified_immutable_proxy_id_fk
+    REFERENCES verified_immutable_proxies (id) ON UPDATE RESTRICT ON DELETE RESTRICT;
 
+-- NOT VALID: 20261201100050 validates it, so the scan does not run under the lock of this transaction.
 ALTER TABLE sourcify_matches
     ADD CONSTRAINT sourcify_matches_one_target
     CHECK (num_nonnulls(verified_contract_id, verified_immutable_proxy_id) = 1) NOT VALID;
-ALTER TABLE sourcify_matches
-    VALIDATE CONSTRAINT sourcify_matches_one_target;
 
 -- migrate:down
 

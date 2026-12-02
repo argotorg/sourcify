@@ -593,10 +593,16 @@ export class SourcifyDatabaseService
     }
 
     await this.withTransaction(async (poolClient) => {
-      const existingProxy = await this.database.getImmutableProxyByChainAddress(
+      // Two jobs for the same address must not both see no stored proxy
+      await this.database.lockAddressForTransaction(
         poolClient,
         chain,
         addressBytes,
+      );
+      const existingProxy = await this.database.getImmutableProxyByChainAddress(
+        chain,
+        addressBytes,
+        poolClient,
       );
       const existingProxyRow = existingProxy.rows[0];
       const hasCreationData =
@@ -662,22 +668,53 @@ export class SourcifyDatabaseService
       implementationAddress: immutableProxy.implementationAddress,
     });
 
-    const implementationMatch =
-      await this.database.getSourcifyMatchStatusByChainAddress(
-        chain,
-        bytesFromString(immutableProxy.implementationAddress),
-      );
-    const implementation = implementationMatch.rows[0];
-    // Same rule as checkIfAlreadyVerified: a match that is not exact can still improve
-    const isExactMatch =
-      implementation?.creation_match === "perfect" &&
-      implementation?.runtime_match === "perfect";
     return {
       stored: true,
-      implementationVerifiedContractId: isExactMatch
-        ? implementation.verified_contract_id
-        : undefined,
+      implementationVerifiedContractId:
+        await this.getExactMatchVerifiedContractId(
+          chainId,
+          immutableProxy.implementationAddress,
+        ),
     };
+  }
+
+  // Same rule as checkIfAlreadyVerified: a match that is not exact can still improve
+  async getExactMatchVerifiedContractId(
+    chainId: string,
+    address: string,
+  ): Promise<Tables.VerifiedContract["id"] | undefined> {
+    const matchResult =
+      await this.database.getSourcifyMatchStatusByChainAddress(
+        parseInt(chainId),
+        bytesFromString(address),
+      );
+    const match = matchResult.rows[0];
+    const isExactMatch =
+      match?.creation_match === "perfect" && match?.runtime_match === "perfect";
+    return isExactMatch ? match.verified_contract_id : undefined;
+  }
+
+  // false when storeImmutableProxy does not use the creation data
+  async needsImmutableProxyCreationData(
+    chainId: string,
+    address: string,
+  ): Promise<boolean> {
+    await this.init();
+
+    const chain = parseInt(chainId);
+    const addressBytes = bytesFromString(address);
+    const ownMatch = await this.database.getSourcifyMatchStatusByChainAddress(
+      chain,
+      addressBytes,
+    );
+    if (ownMatch.rows.length > 0) {
+      return false;
+    }
+    const existingProxy = await this.database.getImmutableProxyByChainAddress(
+      chain,
+      addressBytes,
+    );
+    return !existingProxy.rows[0]?.transaction_hash;
   }
 
   private async insertImmutableProxyDeploymentWithCreationData(

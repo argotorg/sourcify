@@ -11,6 +11,7 @@ import type {
   Metadata,
   EtherscanResult,
   AnyCompilation,
+  VerificationExport,
 } from "@ethereum-sourcify/lib-sourcify";
 import {
   SolidityMetadataContract,
@@ -86,6 +87,8 @@ export function getWorkerPoolThreadCounts(availableParallelism: number) {
 // The output of the worker, or the verified contract that an immutable proxy points to
 type VerifyOutcome = VerifyOutput & {
   implementationVerifiedContractId?: string;
+  // The verification export is that of the implementation of the requested proxy
+  followedImmutableProxy?: boolean;
 };
 
 export interface VerificationServiceOptions {
@@ -699,15 +702,21 @@ export class VerificationService {
     }
 
     const { implementationAddress } = output.immutableProxyExport;
-    // A creation transaction hash in the request belongs to the proxy
-    const proxyCreationData = await this.resolveCreationData(
-      input.chainId,
-      input.address,
-      output.immutableProxyExport.onchainRuntimeBytecode,
-      "creationTransactionHash" in input
-        ? input.creationTransactionHash
-        : undefined,
+    const needsCreationData = await this.storageService.performServiceOperation(
+      "needsImmutableProxyCreationData",
+      [input.chainId, input.address],
     );
+    // A creation transaction hash in the request belongs to the proxy
+    const proxyCreationData = needsCreationData
+      ? await this.resolveCreationData(
+          input.chainId,
+          input.address,
+          output.immutableProxyExport.onchainRuntimeBytecode,
+          "creationTransactionHash" in input
+            ? input.creationTransactionHash
+            : undefined,
+        )
+      : {};
     const { stored, implementationVerifiedContractId } =
       await this.storageService.performServiceOperation("storeImmutableProxy", [
         input.chainId,
@@ -736,7 +745,7 @@ export class VerificationService {
       return { implementationVerifiedContractId };
     }
 
-    return this.workerPool.run(
+    const implementationOutput: VerifyOutput = await this.workerPool.run(
       {
         ...input,
         address: implementationAddress,
@@ -746,6 +755,33 @@ export class VerificationService {
       },
       { name: functionName },
     );
+    return { ...implementationOutput, followedImmutableProxy: true };
+  }
+
+  // Jobs for proxies of one implementation are not deduplicated, so another job can store it first
+  private async storeImplementationVerification(
+    verificationId: VerificationJobId,
+    verificationExport: VerificationExport,
+  ): Promise<void> {
+    try {
+      await this.storageService.storeVerification(verificationExport, {
+        verificationId,
+        finishTime: new Date(),
+      });
+    } catch (error) {
+      const implementationVerifiedContractId =
+        await this.storageService.performServiceOperation(
+          "getExactMatchVerifiedContractId",
+          [verificationExport.chainId.toString(), verificationExport.address],
+        );
+      if (!implementationVerifiedContractId) {
+        throw error;
+      }
+      await this.storageService.performServiceOperation(
+        "setJobVerifiedContract",
+        [verificationId, new Date(), implementationVerifiedContractId],
+      );
+    }
   }
 
   /**
@@ -769,7 +805,13 @@ export class VerificationService {
     try {
       const output = await pendingOutput;
 
-      if (output.verificationExport) {
+      if (output.verificationExport && output.followedImmutableProxy) {
+        await this.storeImplementationVerification(
+          verificationId,
+          output.verificationExport,
+        );
+        return;
+      } else if (output.verificationExport) {
         await this.storageService.storeVerification(output.verificationExport, {
           verificationId,
           finishTime: new Date(),

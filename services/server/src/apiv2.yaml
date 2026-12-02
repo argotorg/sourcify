@@ -287,6 +287,8 @@ paths:
         Success returns an array of VerifiedContractMinimal objects under `results` field.
 
         If not verified on any chain, the `results` array will be empty.
+
+        A stored immutable proxy is in the `results` on each chain where its implementation is verified. It has the match status of the implementation.
       operationId: get-contract-all-chains
       parameters:
         - $ref: "#/components/parameters/address"

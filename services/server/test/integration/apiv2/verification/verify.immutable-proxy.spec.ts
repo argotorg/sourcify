@@ -9,6 +9,7 @@ import {
 } from "../../../helpers/helpers";
 import { LocalChainFixture } from "../../../helpers/LocalChainFixture";
 import { ServerFixture } from "../../../helpers/ServerFixture";
+import type { SourcifyDatabaseService } from "../../../../src/server/services/storageServices/SourcifyDatabaseService";
 
 chai.use(chaiHttp);
 
@@ -101,6 +102,11 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
       .request(serverFixture.server.app)
       .get(`/v2/contract/${chainFixture.chainId}/${address}${query}`);
 
+  const getContractAllChains = (address: string) =>
+    chai
+      .request(serverFixture.server.app)
+      .get(`/v2/contract/all-chains/${address}`);
+
   async function countRows(table: string): Promise<number> {
     const result = await serverFixture.sourcifyDatabase.query(
       `SELECT count(*)::int AS count FROM ${table}`,
@@ -186,6 +192,20 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
         [implementationAddress, "exact_match"],
         [proxyAddress, "exact_match"],
       ]);
+
+    const allChainsRes = await getContractAllChains(proxyAddress);
+    chai.expect(allChainsRes.status).to.equal(200);
+    chai.expect(allChainsRes.body.results).to.deep.equal([
+      {
+        match: "exact_match",
+        creationMatch: "exact_match",
+        runtimeMatch: "exact_match",
+        chainId: chainFixture.chainId,
+        address: proxyAddress,
+        verifiedAt: proxyRes.body.verifiedAt,
+        matchId: proxyRes.body.matchId,
+      },
+    ]);
   });
 
   it("should not compile when the implementation is already an exact match", async () => {
@@ -320,6 +340,11 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
       address: proxyAddress,
     });
 
+    // As the lookup: no result while the implementation is not verified
+    const allChainsRes = await getContractAllChains(proxyAddress);
+    chai.expect(allChainsRes.status).to.equal(404);
+    chai.expect(allChainsRes.body.results).to.deep.equal([]);
+
     // The right files for the same proxy now verify the implementation
     const secondVerifyRes = await verifyWithJsonInput(proxyAddress);
     chai.expect(secondVerifyRes.status).to.equal(202);
@@ -380,6 +405,79 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
       deployer: chainFixture.localSigner.address,
     });
     chai.expect(await countRows("verified_immutable_proxies")).to.equal(1);
+
+    // A stored proxy with creation data needs no new search for it
+    const thirdRes = await verifyWithJsonInput(
+      proxyAddress,
+      jsonInputOfOtherContract(),
+    );
+    chai.expect(thirdRes.status).to.equal(202);
+    await resolveWorkers();
+    chai.expect(resolveCreationDataStub.callCount).to.equal(2);
+  });
+
+  it("should complete the jobs for two proxies of one implementation that run at the same time", async () => {
+    const { resolveWorkers } = makeWorkersWait();
+    const implementationAddress = await deployImplementation();
+    const proxyAddresses = [
+      await deployProxy(implementationAddress),
+      await deployProxy(implementationAddress),
+    ];
+
+    const verifyResponses = [];
+    for (const proxyAddress of proxyAddresses) {
+      const verifyRes = await verifyWithJsonInput(proxyAddress);
+      chai.expect(verifyRes.status).to.equal(202);
+      verifyResponses.push(verifyRes);
+    }
+    await resolveWorkers();
+
+    // The job that stores the implementation second must not fail
+    for (const verifyRes of verifyResponses) {
+      const job = await getFinishedJob(verifyRes.body.verificationId);
+      chai.expect(job.error).to.be.undefined;
+      chai.expect(job.contract.match).to.equal("exact_match");
+    }
+    chai.expect(await countRows("verified_contracts")).to.equal(1);
+    chai.expect(await countRows("verified_immutable_proxies")).to.equal(2);
+  });
+
+  it("should store a proxy one time for two store calls that run at the same time", async () => {
+    const implementationAddress = await deployImplementation();
+    const proxyAddress = await deployProxy(implementationAddress);
+    const databaseService = serverFixture.server.services.storage.rwServices[
+      "SourcifyDatabase"
+    ] as SourcifyDatabaseService;
+
+    // Keeps the first transaction open while the second one starts
+    const getProxyStub = sandbox.stub(
+      databaseService.database,
+      "getImmutableProxyByChainAddress",
+    );
+    getProxyStub.callsFake(async (...args) => {
+      const result = await getProxyStub.wrappedMethod.apply(
+        databaseService.database,
+        args,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return result;
+    });
+
+    const storeProxy = () =>
+      databaseService.storeImmutableProxy(
+        chainFixture.chainId,
+        proxyAddress,
+        {
+          proxyType: "EIP1167Proxy",
+          implementationAddress,
+          onchainRuntimeBytecode: eip1167RuntimeCode(implementationAddress),
+        },
+        {},
+      );
+    await Promise.all([storeProxy(), storeProxy()]);
+
+    chai.expect(await countRows("verified_immutable_proxies")).to.equal(1);
+    chai.expect(await countRows("sourcify_matches")).to.equal(1);
   });
 
   it("should follow a proxy for a request to the metadata endpoint", async () => {
