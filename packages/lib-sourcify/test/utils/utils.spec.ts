@@ -10,6 +10,14 @@ describe('utils', function () {
   describe('convertLibrariesToStdJsonFormat', function () {
     const address = '0x7d53f102f4d4aa014db4e10d6deec2009b3cda6b';
 
+    // A failed test must not leave the pollution for the other tests.
+    afterEach(function () {
+      delete (Object.prototype as any).polluted1;
+      delete (Object as any).polluted2;
+      delete (Object.prototype as any).polluted3;
+      delete (Object.prototype as any)['ghost.sol'];
+    });
+
     it('should convert fully qualified and global library names', function () {
       const libraries = convertLibrariesToStdJsonFormat({
         'contracts/Lib.sol:Lib': address,
