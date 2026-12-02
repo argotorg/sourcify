@@ -3,7 +3,12 @@ import fs from 'fs';
 import { spawnSync } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
 import { threadId } from 'worker_threads';
-import { asyncExec, CompilerError, fetchWithBackoff } from './common';
+import {
+  asyncExec,
+  CompilerError,
+  fetchWithBackoff,
+  resolveCompilerPath,
+} from './common';
 import { logDebug, logError, logInfo, logWarn } from '../logger';
 import { parseSlangVersion } from '@ethereum-sourcify/compilers-types';
 import type {
@@ -53,7 +58,8 @@ export async function useSlangCompiler(
   let compiled: string;
   try {
     compiled = await asyncExec(
-      `${absoluteSlangPath} --standard-json`,
+      absoluteSlangPath,
+      ['--standard-json'],
       JSON.stringify(slangJsonInput),
       250 * 1024 * 1024,
       timeoutMs,
@@ -92,7 +98,7 @@ export async function getSlangExecutable(
   slangVersion: string,
 ): Promise<string> {
   const fileName = `slang-${platform}-v${slangVersion}`;
-  const slangPath = path.join(slangRepoPath, fileName);
+  const slangPath = resolveCompilerPath(slangRepoPath, fileName);
   if (fs.existsSync(slangPath)) {
     try {
       assertSlangBuild(slangPath, slangVersion);

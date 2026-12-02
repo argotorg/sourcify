@@ -1,8 +1,5 @@
-import type {
-  SolidityJsonInput,
-  SolidityOutput,
-  SoliditySettings,
-} from "./SolidityTypes";
+import type { SolarOutput, SolarOutputContract } from "./SolarTypes";
+import type { SolidityJsonInput, SoliditySettings } from "./SolidityTypes";
 
 // Slang takes the solc standard JSON input with its own extra settings
 export interface SlangSettings extends Omit<SoliditySettings, "optimizer"> {
@@ -21,8 +18,9 @@ export interface SlangJsonInput extends SolidityJsonInput {
   settings: SlangSettings;
 }
 
-// Slang returns the solc standard JSON output format
-export type SlangOutput = SolidityOutput;
+// Slang returns the solc standard JSON output, plus cborAuxdata in the shape of Solar
+export type SlangOutputContract = SolarOutputContract;
+export type SlangOutput = SolarOutput;
 
 // <slang version>+slang, the long version that Hardhat reports for Slang
 const SLANG_VERSION_REGEX = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\+slang$/;

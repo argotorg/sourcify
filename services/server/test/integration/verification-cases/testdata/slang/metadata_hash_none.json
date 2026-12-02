@@ -103,6 +103,10 @@
       "sourceMap": null,
       "cborAuxdata": {
         "1": {
+          "offset": 553,
+          "value": "0xa165736c616e6743000200000b"
+        },
+        "2": {
           "offset": 566,
           "value": "0xa165736c616e6743000200000b"
         }
@@ -131,6 +135,10 @@
       "sourceMap": null,
       "cborAuxdata": {
         "1": {
+          "offset": 398,
+          "value": "0xa165736c616e6743000200000b"
+        },
+        "2": {
           "offset": 411,
           "value": "0xa165736c616e6743000200000b"
         }

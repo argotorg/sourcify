@@ -218,6 +218,12 @@ describe('SlangVerification', () => {
     expectVerification(verification, {
       status: { runtimeMatch: 'partial', creationMatch: 'partial' },
     });
+    // Without a hash the two trailers are equal, Slang still reports both
+    const { runtimeBytecodeCborAuxdata } = verification.compilation;
+    expect(Object.keys(runtimeBytecodeCborAuxdata)).to.deep.equal(['1', '2']);
+    expect(runtimeBytecodeCborAuxdata['1'].value).to.equal(
+      runtimeBytecodeCborAuxdata['2'].value,
+    );
   });
 
   it('should match a contract with a library linked after the compilation', async () => {
@@ -309,8 +315,8 @@ describe('SlangVerification', () => {
       expect(Object.keys(verification.compilation.sources)).to.deep.equal([
         'Factory.sol',
       ]);
-      // One compilation, and one more to find the trailers of the factory
-      expect(compileSpy.callCount).to.equal(2);
+      // Slang reports the trailers, so one compilation is enough
+      expect(compileSpy.callCount).to.equal(1);
     } finally {
       compileSpy.restore();
     }
