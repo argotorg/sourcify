@@ -132,7 +132,7 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
     });
     // One run finds the proxy, one run verifies the implementation
     chai.expect(runTaskStub.callCount).to.equal(2);
-    chai.expect(await countRows("verified_immutable_proxies")).to.equal(1);
+    chai.expect(await countRows("immutable_proxies")).to.equal(1);
     chai.expect(await countRows("verified_contracts")).to.equal(1);
     chai.expect(await countRows("sourcify_matches")).to.equal(2);
 
@@ -233,7 +233,7 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
     // Only the run that finds the proxy
     chai.expect(runTaskStub.callCount).to.equal(1);
     chai.expect(await countRows("verified_contracts")).to.equal(1);
-    chai.expect(await countRows("verified_immutable_proxies")).to.equal(1);
+    chai.expect(await countRows("immutable_proxies")).to.equal(1);
 
     const proxyRes = await getContract(proxyAddress);
     chai.expect(proxyRes.status).to.equal(200);
@@ -297,7 +297,7 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
     const job = await getFinishedJob(verifyRes.body.verificationId);
     chai.expect(job.error.customCode).to.equal("bytecode_length_mismatch");
     chai.expect(job.contract.match).to.equal(null);
-    chai.expect(await countRows("verified_immutable_proxies")).to.equal(1);
+    chai.expect(await countRows("immutable_proxies")).to.equal(1);
     chai.expect(await countRows("verified_contracts")).to.equal(0);
 
     const proxyRes = await getContract(proxyAddress);
@@ -351,7 +351,7 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
     await resolveWorkers();
     const secondJob = await getFinishedJob(secondVerifyRes.body.verificationId);
     chai.expect(secondJob.error).to.be.undefined;
-    chai.expect(await countRows("verified_immutable_proxies")).to.equal(1);
+    chai.expect(await countRows("immutable_proxies")).to.equal(1);
 
     const followedRes = await getContract(proxyAddress);
     chai.expect(followedRes.status).to.equal(200);
@@ -404,7 +404,7 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
       transactionHash: txHash,
       deployer: chainFixture.localSigner.address,
     });
-    chai.expect(await countRows("verified_immutable_proxies")).to.equal(1);
+    chai.expect(await countRows("immutable_proxies")).to.equal(1);
 
     // A stored proxy with creation data needs no new search for it
     const thirdRes = await verifyWithJsonInput(
@@ -439,7 +439,7 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
       chai.expect(job.contract.match).to.equal("exact_match");
     }
     chai.expect(await countRows("verified_contracts")).to.equal(1);
-    chai.expect(await countRows("verified_immutable_proxies")).to.equal(2);
+    chai.expect(await countRows("immutable_proxies")).to.equal(2);
   });
 
   it("should store a proxy one time for two store calls that run at the same time", async () => {
@@ -476,7 +476,7 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
       );
     await Promise.all([storeProxy(), storeProxy()]);
 
-    chai.expect(await countRows("verified_immutable_proxies")).to.equal(1);
+    chai.expect(await countRows("immutable_proxies")).to.equal(1);
     chai.expect(await countRows("sourcify_matches")).to.equal(1);
   });
 
@@ -535,6 +535,6 @@ describe("Immutable proxies (https://github.com/argotorg/sourcify/issues/1712)",
           "verifiedAt",
         ].sort(),
       );
-    chai.expect(await countRows("verified_immutable_proxies")).to.equal(0);
+    chai.expect(await countRows("immutable_proxies")).to.equal(0);
   });
 });

@@ -158,7 +158,7 @@ export namespace Tables {
     chain_id: string;
   }
 
-  export interface VerifiedImmutableProxy {
+  export interface ImmutableProxy {
     id: string;
     deployment_id: string;
     proxy_type: string;

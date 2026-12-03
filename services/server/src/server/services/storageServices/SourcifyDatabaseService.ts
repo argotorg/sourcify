@@ -640,23 +640,25 @@ export class SourcifyDatabaseService
             codeInsertResult.rows[0].bytecode_hash,
           );
       if (existingProxyRow) {
-        await this.database.updateVerifiedImmutableProxyDeployment(
+        await this.database.updateImmutableProxyDeployment(
           poolClient,
           existingProxyRow.id,
           deploymentInsertResult.rows[0].id,
         );
         return;
       }
-      const proxyInsertResult =
-        await this.database.insertVerifiedImmutableProxy(poolClient, {
+      const proxyInsertResult = await this.database.insertImmutableProxy(
+        poolClient,
+        {
           deployment_id: deploymentInsertResult.rows[0].id,
           proxy_type: immutableProxy.proxyType,
           implementation_address: bytesFromString(
             immutableProxy.implementationAddress,
           ),
-        });
+        },
+      );
       await this.database.insertSourcifyMatchForImmutableProxy(poolClient, {
-        verified_immutable_proxy_id: proxyInsertResult.rows[0].id,
+        immutable_proxy_id: proxyInsertResult.rows[0].id,
         chain_id: chainId,
       });
     });

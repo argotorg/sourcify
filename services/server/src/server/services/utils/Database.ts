@@ -263,9 +263,9 @@ ${
         WITH proxy AS MATERIALIZED (
           SELECT
             1 as join_key,
-            verified_immutable_proxies.proxy_type,
-            verified_immutable_proxies.implementation_address,
-            nullif(concat('0x', encode(verified_immutable_proxies.implementation_address, 'hex')), '0x') as proxy_implementation_address,
+            immutable_proxies.proxy_type,
+            immutable_proxies.implementation_address,
+            nullif(concat('0x', encode(immutable_proxies.implementation_address, 'hex')), '0x') as proxy_implementation_address,
             sourcify_matches.id as proxy_match_id,
             to_char(sourcify_matches.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as proxy_verified_at,
             nullif(concat('0x', encode(contract_deployments.transaction_hash, 'hex')), '0x') as proxy_transaction_hash,
@@ -275,8 +275,8 @@ ${
             nullif(concat('0x', encode(onchain_runtime_code.code, 'hex')), '0x') as proxy_onchain_runtime_code,
             nullif(concat('0x', encode(onchain_creation_code.code, 'hex')), '0x') as proxy_onchain_creation_code
           FROM ${this.schema}.contract_deployments
-          JOIN ${this.schema}.verified_immutable_proxies ON verified_immutable_proxies.deployment_id = contract_deployments.id
-          LEFT JOIN ${this.schema}.sourcify_matches ON sourcify_matches.verified_immutable_proxy_id = verified_immutable_proxies.id
+          JOIN ${this.schema}.immutable_proxies ON immutable_proxies.deployment_id = contract_deployments.id
+          LEFT JOIN ${this.schema}.sourcify_matches ON sourcify_matches.immutable_proxy_id = immutable_proxies.id
           LEFT JOIN ${this.schema}.contracts ON contracts.id = contract_deployments.contract_id
           LEFT JOIN ${this.schema}.code as onchain_runtime_code ON onchain_runtime_code.code_hash = contracts.runtime_code_hash
           LEFT JOIN ${this.schema}.code as onchain_creation_code ON onchain_creation_code.code_hash = contracts.creation_code_hash
@@ -396,11 +396,11 @@ ${
         contract_deployments.chain_id,
         to_char(sourcify_matches.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as verified_at
       FROM ${this.schema}.contract_deployments
-      JOIN ${this.schema}.verified_immutable_proxies ON verified_immutable_proxies.deployment_id = contract_deployments.id
-      JOIN ${this.schema}.sourcify_matches ON sourcify_matches.verified_immutable_proxy_id = verified_immutable_proxies.id
+      JOIN ${this.schema}.immutable_proxies ON immutable_proxies.deployment_id = contract_deployments.id
+      JOIN ${this.schema}.sourcify_matches ON sourcify_matches.immutable_proxy_id = immutable_proxies.id
       JOIN ${this.schema}.contract_deployments implementation_deployments ON
         implementation_deployments.chain_id = contract_deployments.chain_id
-        AND implementation_deployments.address = verified_immutable_proxies.implementation_address
+        AND implementation_deployments.address = immutable_proxies.implementation_address
       JOIN ${this.schema}.verified_contracts implementation_contracts ON implementation_contracts.deployment_id = implementation_deployments.id
       JOIN ${this.schema}.sourcify_matches implementation_matches ON implementation_matches.verified_contract_id = implementation_contracts.id
       WHERE contract_deployments.address = $1
@@ -525,7 +525,7 @@ ${
       ${STORED_PROPERTIES_TO_SELECTORS["address"]},
       to_char(COALESCE(verified_contracts.created_at, sourcify_matches.created_at), 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as verified_at
     FROM (
-      SELECT id, creation_match, runtime_match, verified_contract_id, verified_immutable_proxy_id, created_at
+      SELECT id, creation_match, runtime_match, verified_contract_id, immutable_proxy_id, created_at
       FROM ${this.schema}.sourcify_matches
       WHERE sourcify_matches.chain_id = $1
       ${queryCursorCondition}
@@ -533,16 +533,16 @@ ${
       LIMIT $2
     ) sourcify_matches
     LEFT JOIN ${this.schema}.verified_contracts ON verified_contracts.id = sourcify_matches.verified_contract_id
-    LEFT JOIN ${this.schema}.verified_immutable_proxies ON verified_immutable_proxies.id = sourcify_matches.verified_immutable_proxy_id
+    LEFT JOIN ${this.schema}.immutable_proxies ON immutable_proxies.id = sourcify_matches.immutable_proxy_id
     JOIN ${this.schema}.contract_deployments ON
-        contract_deployments.id = COALESCE(verified_contracts.deployment_id, verified_immutable_proxies.deployment_id)
+        contract_deployments.id = COALESCE(verified_contracts.deployment_id, immutable_proxies.deployment_id)
     LEFT JOIN LATERAL (
       SELECT implementation_matches.creation_match, implementation_matches.runtime_match
       FROM ${this.schema}.contract_deployments implementation_deployments
       JOIN ${this.schema}.verified_contracts implementation_contracts ON implementation_contracts.deployment_id = implementation_deployments.id
       JOIN ${this.schema}.sourcify_matches implementation_matches ON implementation_matches.verified_contract_id = implementation_contracts.id
       WHERE implementation_deployments.chain_id = contract_deployments.chain_id
-        AND implementation_deployments.address = verified_immutable_proxies.implementation_address
+        AND implementation_deployments.address = immutable_proxies.implementation_address
       LIMIT 1
     ) implementation_match ON true
     ${orderBy}
@@ -585,14 +585,14 @@ ${
     poolClient?: PoolClient,
   ): Promise<
     QueryResult<
-      Pick<Tables.VerifiedImmutableProxy, "id"> &
+      Pick<Tables.ImmutableProxy, "id"> &
         Pick<Tables.ContractDeployment, "transaction_hash">
     >
   > {
     return await (poolClient || this.pool).query(
-      `SELECT verified_immutable_proxies.id, contract_deployments.transaction_hash
+      `SELECT immutable_proxies.id, contract_deployments.transaction_hash
       FROM ${this.schema}.contract_deployments
-      JOIN ${this.schema}.verified_immutable_proxies ON verified_immutable_proxies.deployment_id = contract_deployments.id
+      JOIN ${this.schema}.immutable_proxies ON immutable_proxies.deployment_id = contract_deployments.id
       WHERE contract_deployments.chain_id = $1
         AND contract_deployments.address = $2
       LIMIT 1`,
@@ -665,16 +665,16 @@ ${
     );
   }
 
-  async insertVerifiedImmutableProxy(
+  async insertImmutableProxy(
     poolClient: PoolClient,
     {
       deployment_id,
       proxy_type,
       implementation_address,
-    }: Omit<Tables.VerifiedImmutableProxy, "id">,
-  ): Promise<QueryResult<Pick<Tables.VerifiedImmutableProxy, "id">>> {
+    }: Omit<Tables.ImmutableProxy, "id">,
+  ): Promise<QueryResult<Pick<Tables.ImmutableProxy, "id">>> {
     return await poolClient.query(
-      `INSERT INTO ${this.schema}.verified_immutable_proxies (
+      `INSERT INTO ${this.schema}.immutable_proxies (
         deployment_id,
         proxy_type,
         implementation_address
@@ -684,13 +684,13 @@ ${
     );
   }
 
-  async updateVerifiedImmutableProxyDeployment(
+  async updateImmutableProxyDeployment(
     poolClient: PoolClient,
-    id: Tables.VerifiedImmutableProxy["id"],
-    deployment_id: Tables.VerifiedImmutableProxy["deployment_id"],
+    id: Tables.ImmutableProxy["id"],
+    deployment_id: Tables.ImmutableProxy["deployment_id"],
   ): Promise<void> {
     await poolClient.query(
-      `UPDATE ${this.schema}.verified_immutable_proxies
+      `UPDATE ${this.schema}.immutable_proxies
       SET deployment_id = $2
       WHERE id = $1`,
       [id, deployment_id],
@@ -701,19 +701,19 @@ ${
   async insertSourcifyMatchForImmutableProxy(
     poolClient: PoolClient,
     {
-      verified_immutable_proxy_id,
+      immutable_proxy_id,
       chain_id,
     }: {
-      verified_immutable_proxy_id: Tables.VerifiedImmutableProxy["id"];
+      immutable_proxy_id: Tables.ImmutableProxy["id"];
       chain_id: Tables.SourcifyMatch["chain_id"];
     },
   ): Promise<void> {
     await poolClient.query(
       `INSERT INTO ${this.schema}.sourcify_matches (
-        verified_immutable_proxy_id,
+        immutable_proxy_id,
         chain_id
       ) VALUES ($1, $2)`,
-      [verified_immutable_proxy_id, chain_id],
+      [immutable_proxy_id, chain_id],
     );
   }
 

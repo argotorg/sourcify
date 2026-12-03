@@ -1,14 +1,14 @@
 -- migrate:up
 
 -- Immutable proxies have no compilation, see https://github.com/argotorg/sourcify/issues/1712
-CREATE TABLE verified_immutable_proxies (
+CREATE TABLE immutable_proxies (
     id BIGSERIAL PRIMARY KEY,
     created_at timestamptz NOT NULL DEFAULT NOW(),
     deployment_id uuid NOT NULL,
     proxy_type varchar NOT NULL,
     implementation_address bytea NOT NULL,
-    CONSTRAINT verified_immutable_proxies_deployment_id_key UNIQUE (deployment_id),
-    CONSTRAINT verified_immutable_proxies_deployment_id_fk FOREIGN KEY (deployment_id)
+    CONSTRAINT immutable_proxies_deployment_id_key UNIQUE (deployment_id),
+    CONSTRAINT immutable_proxies_deployment_id_fk FOREIGN KEY (deployment_id)
         REFERENCES contract_deployments (id) ON UPDATE RESTRICT ON DELETE RESTRICT
 );
 
@@ -17,21 +17,21 @@ ALTER TABLE sourcify_matches ALTER COLUMN verified_contract_id DROP NOT NULL;
 ALTER TABLE sourcify_matches ALTER COLUMN verified_contract_id DROP DEFAULT;
 -- No scan: the foreign key of a new column with no default is valid at once.
 ALTER TABLE sourcify_matches
-    ADD COLUMN verified_immutable_proxy_id bigint
-    CONSTRAINT sourcify_matches_verified_immutable_proxy_id_fk
-    REFERENCES verified_immutable_proxies (id) ON UPDATE RESTRICT ON DELETE RESTRICT;
+    ADD COLUMN immutable_proxy_id bigint
+    CONSTRAINT sourcify_matches_immutable_proxy_id_fk
+    REFERENCES immutable_proxies (id) ON UPDATE RESTRICT ON DELETE RESTRICT;
 
 -- NOT VALID: 20261201100050 validates it, so the scan does not run under the lock of this transaction.
 ALTER TABLE sourcify_matches
     ADD CONSTRAINT sourcify_matches_one_target
-    CHECK (num_nonnulls(verified_contract_id, verified_immutable_proxy_id) = 1) NOT VALID;
+    CHECK (num_nonnulls(verified_contract_id, immutable_proxy_id) = 1) NOT VALID;
 
 -- migrate:down
 
-DELETE FROM sourcify_matches WHERE verified_immutable_proxy_id IS NOT NULL;
+DELETE FROM sourcify_matches WHERE immutable_proxy_id IS NOT NULL;
 ALTER TABLE sourcify_matches DROP CONSTRAINT sourcify_matches_one_target;
-ALTER TABLE sourcify_matches DROP COLUMN verified_immutable_proxy_id;
+ALTER TABLE sourcify_matches DROP COLUMN immutable_proxy_id;
 ALTER TABLE sourcify_matches
     ALTER COLUMN verified_contract_id SET DEFAULT nextval('sourcify_matches_verified_contract_id_seq'::regclass);
 ALTER TABLE sourcify_matches ALTER COLUMN verified_contract_id SET NOT NULL;
-DROP TABLE verified_immutable_proxies;
+DROP TABLE immutable_proxies;
