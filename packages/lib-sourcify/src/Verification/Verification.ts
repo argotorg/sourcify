@@ -25,6 +25,7 @@ import {
   extractAuxdataTransformation,
   CALL_PROTECTION_GUARD,
   extractCallProtectionTransformation,
+  isLibraryDeployAddressValid,
   extractConstructorArgumentsTransformation,
   extractImmutablesTransformation,
   extractLibrariesTransformation,
@@ -670,6 +671,24 @@ export class Verification {
       );
     }
 
+    if (
+      !isLibraryDeployAddressValid(
+        this.onchainRuntimeBytecode,
+        this.compilation.immutableReferences,
+        this.compilation.language,
+        this.address,
+      )
+    ) {
+      logWarn(
+        'Onchain library call protection immutable is not the contract address, refusing match',
+        {
+          address: this.address,
+          chainId: this.sourcifyChain.chainId,
+        },
+      );
+      return;
+    }
+
     // Handle immutable references
     const immutablesTransformationResult = extractImmutablesTransformation(
       callProtectionTransformationResult.populatedRecompiledBytecode,
@@ -677,6 +696,14 @@ export class Verification {
       this.compilation.immutableReferences,
       this.compilation.auxdataStyle,
     );
+    if (immutablesTransformationResult.inconsistentImmutables) {
+      logWarn('Immutable with multiple values, refusing match', {
+        address: this.address,
+        chainId: this.sourcifyChain.chainId,
+        immutables: immutablesTransformationResult.inconsistentImmutables,
+      });
+      return;
+    }
 
     const matchBytecodesResult = await this.matchBytecodes(
       false,

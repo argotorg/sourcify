@@ -5,6 +5,7 @@ import type { ChildProcess } from 'child_process';
 import {
   AbiCoder,
   Contract,
+  getCreateAddress,
   Interface,
   type JsonRpcSigner,
   type Log,
@@ -1316,6 +1317,88 @@ library MathLib {
       expect(otherOperand.status.creationMatch).to.be.null;
     });
 
+    it('refuses a match when the call protection immutable of a viaIR library is not the contract address', async () => {
+      const content = `// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+library Counter {
+    function increment(uint256[] storage values) external {
+        values.push(1);
+    }
+}
+`;
+      // The optimizer is off. With the optimizer on, a mismatch gives the extra_file_input_bug error.
+      const jsonInput = {
+        language: 'Solidity',
+        sources: { 'Counter.sol': { content } },
+        settings: {
+          viaIR: true,
+          optimizer: { enabled: false, runs: 200 },
+          outputSelection: { '*': { '*': ['*'] } },
+        },
+      } as unknown as SolidityJsonInput;
+      const makeCompilation = () =>
+        new SolidityCompilation(solc, '0.8.26+commit.8a97fa7a', jsonInput, {
+          name: 'Counter',
+          path: 'Counter.sol',
+        });
+
+      const compiled = makeCompilation();
+      await compiled.compile();
+      const references = compiled.immutableReferences.library_deploy_address;
+      expect(references).to.have.length.greaterThan(0);
+
+      // Patch the immutable by hand, like a deployer with raw bytecode could
+      const setDeployAddress = (address: string) => {
+        let bytecode = compiled.runtimeBytecode;
+        references.forEach((ref) => {
+          const start = ref.start * 2 + 2;
+          bytecode =
+            bytecode.slice(0, start) +
+            address
+              .slice(2)
+              .toLowerCase()
+              .padStart(ref.length * 2, '0') +
+            bytecode.slice(start + ref.length * 2);
+        });
+        return bytecode;
+      };
+
+      // Control: the immutable is the contract address
+      const expectedAddress = getCreateAddress({
+        from: await signer.getAddress(),
+        nonce: await signer.getNonce(),
+      });
+      const honestAddress = await deployRuntimeBytecode(
+        setDeployAddress(expectedAddress),
+      );
+      expect(honestAddress).to.equal(expectedAddress);
+      const honest = new Verification(
+        makeCompilation(),
+        sourcifyChainHardhat,
+        honestAddress,
+      );
+      await honest.verify();
+      expectVerification(honest, {
+        status: { runtimeMatch: 'perfect', creationMatch: null },
+      });
+
+      // The immutable is another address
+      const otherAddress = await deployRuntimeBytecode(
+        setDeployAddress(UNUSED_ADDRESS),
+      );
+      const other = new Verification(
+        makeCompilation(),
+        sourcifyChainHardhat,
+        otherAddress,
+      );
+      await expect(other.verify())
+        .to.eventually.be.rejectedWith()
+        .and.have.property('code', 'no_match');
+      expect(other.status.runtimeMatch).to.be.null;
+      expect(other.status.creationMatch).to.be.null;
+    });
+
     it('refuses a match when one library is linked to different addresses', async () => {
       const content = `// SPDX-License-Identifier: MIT
 pragma solidity 0.8.19;
@@ -1400,6 +1483,94 @@ contract LinkedTwice {
       await expect(inconsistent.verify())
         .to.eventually.be.rejectedWith()
         .and.have.property('code', 'no_match');
+    });
+
+    it('refuses a match when one immutable has different values', async () => {
+      const content = `// SPDX-License-Identifier: MIT
+pragma solidity 0.8.19;
+
+contract Owned {
+    address public immutable owner;
+
+    constructor(address _owner) {
+        owner = _owner;
+    }
+
+    function withdraw() external {
+        require(msg.sender == owner, "not owner");
+        payable(owner).transfer(address(this).balance);
+    }
+}
+`;
+      const jsonInput = {
+        language: 'Solidity',
+        sources: { 'Owned.sol': { content } },
+        settings: {
+          optimizer: { enabled: false, runs: 200 },
+          outputSelection: { '*': { '*': ['*'] } },
+        },
+      } as unknown as SolidityJsonInput;
+      const makeCompilation = () =>
+        new SolidityCompilation(solc, '0.8.19+commit.7dd6d404', jsonInput, {
+          name: 'Owned',
+          path: 'Owned.sol',
+        });
+
+      const compiled = makeCompilation();
+      await compiled.compile();
+      const [astId, references] = Object.entries(
+        compiled.immutableReferences,
+      )[0];
+      expect(references.length).to.be.greaterThan(1);
+
+      // Patch the immutable by hand, like a deployer with raw bytecode could
+      const setImmutable = (owners: string[]) => {
+        let bytecode = compiled.runtimeBytecode;
+        references.forEach((ref, i) => {
+          const start = ref.start * 2 + 2;
+          bytecode =
+            bytecode.slice(0, start) +
+            owners[Math.min(i, owners.length - 1)]
+              .slice(2)
+              .toLowerCase()
+              .padStart(ref.length * 2, '0') +
+            bytecode.slice(start + ref.length * 2);
+        });
+        return bytecode;
+      };
+      const ownerA = '0x1111111111111111111111111111111111111111';
+      const ownerB = '0x2222222222222222222222222222222222222222';
+
+      // Control: each reference has the same owner
+      const consistentAddress = await deployRuntimeBytecode(
+        setImmutable([ownerA]),
+      );
+      const consistent = new Verification(
+        makeCompilation(),
+        sourcifyChainHardhat,
+        consistentAddress,
+      );
+      await consistent.verify();
+      expectVerification(consistent, {
+        status: { runtimeMatch: 'perfect', creationMatch: null },
+      });
+      expect(
+        consistent.transformations.runtime.values.immutables,
+      ).to.deep.equal({ [astId]: '0x' + ownerA.slice(2).padStart(64, '0') });
+
+      // The first reference has another owner than the other references
+      const inconsistentAddress = await deployRuntimeBytecode(
+        setImmutable([ownerB, ownerA]),
+      );
+      const inconsistent = new Verification(
+        makeCompilation(),
+        sourcifyChainHardhat,
+        inconsistentAddress,
+      );
+      await expect(inconsistent.verify())
+        .to.eventually.be.rejectedWith()
+        .and.have.property('code', 'no_match');
+      expect(inconsistent.status.runtimeMatch).to.be.null;
     });
   });
 

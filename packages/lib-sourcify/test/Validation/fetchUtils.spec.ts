@@ -107,9 +107,9 @@ describe('fetchUtils', () => {
       expect(fetchSpy.called).to.be.false;
     });
 
-    it('allows any host and follows redirects when trusted', async () => {
+    it('allows any host when trusted', async () => {
       const fetchSpy = sinon.spy(async (_url: string, init?: RequestInit) => {
-        expect(init?.redirect).to.equal('follow');
+        expect(init?.redirect).to.equal('manual');
         return new Response('gateway', { status: 200 });
       });
       global.fetch = fetchSpy as unknown as typeof fetch;
@@ -123,6 +123,102 @@ describe('fetchUtils', () => {
       );
       expect(result).to.equal('gateway');
       expect(fetchSpy.calledOnce).to.be.true;
+    });
+
+    describe('redirects when trusted', () => {
+      const GATEWAY = 'https://gateway.example/ipfs/Qm';
+      const HEADERS = { 'x-api-key': 'secret' };
+      const redirectTo = (location: string) =>
+        new Response(null, { status: 302, headers: { location } });
+      const stubFetch = (responses: { [url: string]: () => Response }) => {
+        const calls: { url: string; headers: HeadersInit | undefined }[] = [];
+        global.fetch = (async (url: string, init?: RequestInit) => {
+          calls.push({ url, headers: init?.headers });
+          return responses[url]();
+        }) as unknown as typeof fetch;
+        return calls;
+      };
+
+      it('keeps the headers on a redirect to the same origin', async () => {
+        const calls = stubFetch({
+          [GATEWAY]: () => redirectTo('/ipfs/Qm/'),
+          [GATEWAY + '/']: () => new Response('content', { status: 200 }),
+        });
+
+        const result = await performFetch(
+          GATEWAY,
+          undefined,
+          undefined,
+          HEADERS,
+          {
+            trusted: true,
+          },
+        );
+        expect(result).to.equal('content');
+        expect(calls).to.deep.equal([
+          { url: GATEWAY, headers: HEADERS },
+          { url: GATEWAY + '/', headers: HEADERS },
+        ]);
+      });
+
+      it('drops the headers on a redirect to another origin', async () => {
+        const other = 'https://other.example/Qm';
+        const calls = stubFetch({
+          [GATEWAY]: () => redirectTo(other),
+          [other]: () => redirectTo(GATEWAY + '/'),
+          [GATEWAY + '/']: () => new Response('content', { status: 200 }),
+        });
+
+        const result = await performFetch(
+          GATEWAY,
+          undefined,
+          undefined,
+          HEADERS,
+          {
+            trusted: true,
+          },
+        );
+        expect(result).to.equal('content');
+        expect(calls).to.deep.equal([
+          { url: GATEWAY, headers: HEADERS },
+          { url: other, headers: {} },
+          { url: GATEWAY + '/', headers: {} },
+        ]);
+      });
+
+      it('returns null on a redirect to another protocol', async () => {
+        const calls = stubFetch({
+          [GATEWAY]: () => redirectTo('file:///etc/passwd'),
+        });
+
+        const result = await performFetch(
+          GATEWAY,
+          undefined,
+          undefined,
+          HEADERS,
+          {
+            trusted: true,
+          },
+        );
+        expect(result).to.be.null;
+        expect(calls).to.have.lengthOf(1);
+      });
+
+      it('returns null on a redirect loop', async () => {
+        const calls = stubFetch({ [GATEWAY]: () => redirectTo(GATEWAY) });
+
+        const result = await performFetch(
+          GATEWAY,
+          undefined,
+          undefined,
+          HEADERS,
+          {
+            trusted: true,
+          },
+        );
+        expect(result).to.be.null;
+        expect(calls).to.have.lengthOf(6);
+      });
     });
 
     it('does not follow redirects for allowlisted hosts', async () => {

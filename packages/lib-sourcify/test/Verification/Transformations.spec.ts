@@ -6,6 +6,7 @@ import {
   extractCallProtectionTransformation,
   extractImmutablesTransformation,
   extractLibrariesTransformation,
+  isLibraryDeployAddressValid,
 } from '../../src/Verification/Transformations';
 import { id as keccak256Str } from 'ethers';
 
@@ -521,5 +522,192 @@ describe('extractLibrariesTransformation', () => {
     expect(result.inconsistentLibraries).to.deep.equal({
       [fqn]: ['0x' + ADDRESS_A, '0x' + ADDRESS_B],
     });
+  });
+});
+
+describe('extractImmutablesTransformation', () => {
+  const VALUE_A = '00'.repeat(12) + ADDRESS_A;
+  const VALUE_B = '00'.repeat(12) + ADDRESS_B;
+  const placeholder = '00'.repeat(32);
+  // 0x | 6080 | <immutable> | aa | <immutable> | 00
+  const template = `0x6080${placeholder}aa${placeholder}00`;
+  const immutableReferences = {
+    '7': [
+      { start: 2, length: 32 },
+      { start: 35, length: 32 },
+    ],
+  };
+
+  it('accepts the same value at every reference', () => {
+    const onchain = `0x6080${VALUE_A}aa${VALUE_A}00`;
+    const result = extractImmutablesTransformation(
+      template,
+      onchain,
+      immutableReferences,
+      AuxdataStyle.SOLIDITY,
+    );
+    expect(result.inconsistentImmutables).to.be.undefined;
+    expect(result.populatedRecompiledBytecode).to.equal(onchain);
+    expect(result.transformationValues.immutables).to.deep.equal({
+      '7': '0x' + VALUE_A,
+    });
+    expect(result.transformations).to.have.lengthOf(2);
+  });
+
+  it('reports an immutable with different values', () => {
+    const onchain = `0x6080${VALUE_A}aa${VALUE_B}00`;
+    const result = extractImmutablesTransformation(
+      template,
+      onchain,
+      immutableReferences,
+      AuxdataStyle.SOLIDITY,
+    );
+    expect(result.inconsistentImmutables).to.deep.equal({
+      '7': ['0x' + VALUE_A, '0x' + VALUE_B],
+    });
+  });
+
+  it('handles immutable names that are members of Object.prototype', () => {
+    // A Yul contract selects the names of its immutables
+    for (const name of ['toString', 'constructor', '__proto__']) {
+      const references = {
+        [name]: immutableReferences['7'],
+      };
+      expect(
+        extractImmutablesTransformation(
+          template,
+          `0x6080${VALUE_A}aa${VALUE_A}00`,
+          references,
+          AuxdataStyle.SOLIDITY,
+        ).inconsistentImmutables,
+        name,
+      ).to.be.undefined;
+      expect(
+        extractImmutablesTransformation(
+          template,
+          `0x6080${VALUE_A}aa${VALUE_B}00`,
+          references,
+          AuxdataStyle.SOLIDITY,
+        ).inconsistentImmutables?.[name],
+        name,
+      ).to.deep.equal(['0x' + VALUE_A, '0x' + VALUE_B]);
+    }
+  });
+});
+
+describe('isLibraryDeployAddressValid', () => {
+  const pad = (address: string, length: number) =>
+    address.padStart(length * 2, '0');
+  // 0x | 6080 | <immutable> | 00
+  const onchain = (value: string) => `0x6080${value}00`;
+  const references = (length: number) => ({
+    library_deploy_address: [{ start: 2, length }],
+  });
+
+  it('accepts the contract address', () => {
+    for (const length of [32, 20]) {
+      expect(
+        isLibraryDeployAddressValid(
+          onchain(pad(ADDRESS_A, length)),
+          references(length),
+          'Solidity',
+          '0x' + ADDRESS_A,
+        ),
+        `length ${length}`,
+      ).to.be.true;
+    }
+  });
+
+  it('accepts the contract address regardless of the letter case', () => {
+    expect(
+      isLibraryDeployAddressValid(
+        onchain(pad('ABCDEF' + ADDRESS_A.slice(6), 32)),
+        references(32),
+        'Solidity',
+        '0xabcdef' + ADDRESS_A.slice(6),
+      ),
+    ).to.be.true;
+  });
+
+  it('accepts the zero placeholder of the compiler output', () => {
+    expect(
+      isLibraryDeployAddressValid(
+        onchain('00'.repeat(32)),
+        references(32),
+        'Solidity',
+        '0x' + ADDRESS_A,
+      ),
+    ).to.be.true;
+  });
+
+  it('refuses another address', () => {
+    for (const length of [32, 20]) {
+      expect(
+        isLibraryDeployAddressValid(
+          onchain(pad(ADDRESS_B, length)),
+          references(length),
+          'Solidity',
+          '0x' + ADDRESS_A,
+        ),
+        `length ${length}`,
+      ).to.be.false;
+    }
+  });
+
+  it('refuses a value with non-zero padding', () => {
+    expect(
+      isLibraryDeployAddressValid(
+        onchain('01' + pad(ADDRESS_A, 31)),
+        references(32),
+        'Solidity',
+        '0x' + ADDRESS_A,
+      ),
+    ).to.be.false;
+  });
+
+  it('refuses when one of the references has another address', () => {
+    expect(
+      isLibraryDeployAddressValid(
+        `0x6080${pad(ADDRESS_A, 32)}aa${pad(ADDRESS_B, 32)}00`,
+        {
+          library_deploy_address: [
+            { start: 2, length: 32 },
+            { start: 35, length: 32 },
+          ],
+        },
+        'Solidity',
+        '0x' + ADDRESS_A,
+      ),
+    ).to.be.false;
+  });
+
+  it('refuses a reference past the end of the onchain code', () => {
+    expect(
+      isLibraryDeployAddressValid(
+        '0x6080',
+        references(32),
+        'Solidity',
+        '0x' + ADDRESS_A,
+      ),
+    ).to.be.false;
+  });
+
+  it('does not check other immutables and other languages', () => {
+    expect(
+      isLibraryDeployAddressValid(
+        onchain(pad(ADDRESS_B, 32)),
+        { '7': [{ start: 2, length: 32 }] },
+        'Solidity',
+        '0x' + ADDRESS_A,
+      ),
+    ).to.be.true;
+    expect(
+      isLibraryDeployAddressValid(
+        onchain(pad(ADDRESS_B, 32)),
+        references(32),
+        'Yul',
+        '0x' + ADDRESS_A,
+      ),
+    ).to.be.true;
   });
 });

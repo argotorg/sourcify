@@ -11,9 +11,14 @@ const DEFAULT_BACKOFF = 10000;
 const DEFAULT_RETRIES = 4;
 const DEFAULT_BODY_TIMEOUT = 60_000;
 const DEFAULT_MAX_BODY_BYTES = 10_000_000;
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
 
 export interface FetchOptions {
-  /** Skip the host allowlist and follow redirects. Only for the operator-configured IPFS gateway. */
+  /**
+   * Skip the host allowlist and follow redirects. Only for the operator-configured IPFS gateway.
+   * A redirect to another origin does not get the headers.
+   */
   trusted?: boolean;
   /** Max ms to read the body after the headers arrived */
   bodyTimeout?: number;
@@ -88,6 +93,39 @@ async function readBody(
   return Buffer.concat(chunks).toString('utf8');
 }
 
+// Follows redirects by hand. The headers stay on the origin of the first URL.
+async function fetchFollowingRedirects(
+  url: string,
+  headers: HeadersInit,
+): Promise<Response> {
+  const origin = new URL(url).origin;
+  let currentUrl = url;
+  let currentHeaders = headers;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const res = await fetchWithBackoff(
+      currentUrl,
+      currentHeaders,
+      DEFAULT_BACKOFF,
+      DEFAULT_RETRIES,
+      { redirect: 'manual' },
+    );
+    const location = res.headers.get('location');
+    if (!REDIRECT_STATUSES.includes(res.status) || !location) {
+      return res;
+    }
+    await res.body?.cancel().catch(() => undefined);
+    const next = new URL(location, currentUrl);
+    if (next.protocol !== 'https:' && next.protocol !== 'http:') {
+      throw new Error(`Redirect to an unsupported protocol: ${next.protocol}`);
+    }
+    if (next.origin !== origin) {
+      currentHeaders = {};
+    }
+    currentUrl = next.href;
+  }
+  throw new Error(`More than ${MAX_REDIRECTS} redirects for ${url}`);
+}
+
 export async function performFetch(
   url: string,
   hash?: string,
@@ -109,15 +147,13 @@ export async function performFetch(
     hash,
     fileName,
   });
-  const res = await fetchWithBackoff(
-    url,
-    headers,
-    DEFAULT_BACKOFF,
-    DEFAULT_RETRIES,
-    {
-      // A redirect off an allowlisted host would bypass the allowlist
-      redirect: options.trusted ? 'follow' : 'error',
-    },
+  const res = await (
+    options.trusted
+      ? fetchFollowingRedirects(url, headers)
+      : fetchWithBackoff(url, headers, DEFAULT_BACKOFF, DEFAULT_RETRIES, {
+          // A redirect off an allowlisted host would bypass the allowlist
+          redirect: 'error',
+        })
   ).catch((err) => {
     logError(err);
   });
