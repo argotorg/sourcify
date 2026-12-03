@@ -57,6 +57,7 @@ export class PreRunCompilation extends AbstractCompilation {
           this.compilationTarget,
         ) as SolidityOutputContract;
         if (contractOutput.metadata) {
+          this._metadataText = contractOutput.metadata;
           this._metadata = JSON.parse(contractOutput.metadata.trim());
         }
         break;
@@ -138,5 +139,7 @@ export class PreRunCompilation extends AbstractCompilation {
 
   setMetadata(metadata: Metadata) {
     this._metadata = metadata;
+    // The object does not carry the compiler's exact text.
+    this._metadataText = undefined;
   }
 }

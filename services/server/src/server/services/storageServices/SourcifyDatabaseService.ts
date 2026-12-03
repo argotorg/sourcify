@@ -21,6 +21,7 @@ import {
   normalizeCallProtection,
   FIELDS_TO_STORED_PROPERTIES,
   createPreRunCompilationFromStoredCandidate,
+  getMetadataText,
 } from "../utils/database-util";
 import type {
   VerifiedContractMinimal,
@@ -638,11 +639,11 @@ export class SourcifyDatabaseService
 
       // Metadata is stored once per compilation, first submitter wins (#2924).
       // Existing compilations already have their row; Vyper has no metadata.
-      const metadata = verification.compilation.metadata;
-      if (isNewCompilation && metadata) {
+      const metadataText = getMetadataText(verification);
+      if (isNewCompilation && metadataText) {
         await this.database.insertCompiledContractMetadata(poolClient, {
           compilation_id: compilationId,
-          metadata,
+          metadata: metadataText,
         });
       }
 

@@ -5,6 +5,7 @@ import type {
 import {
   bytesFromString,
   getDatabaseColumnsFromVerification,
+  getMetadataText,
 } from "../services/utils/database-util";
 import type { SourcifyDatabaseService } from "../services/storageServices/SourcifyDatabaseService";
 import { BadRequestError } from "../../common/errors";
@@ -182,7 +183,7 @@ export const replaceMetadata: CustomReplaceMethod = async (
        WHERE sm.id = $1
      ON CONFLICT ON CONSTRAINT compiled_contracts_metadata_pkey
        DO UPDATE SET metadata = EXCLUDED.metadata`,
-    [matchId, verification.compilation.metadata],
+    [matchId, getMetadataText(verification)],
   );
 };
 
