@@ -11,6 +11,7 @@ import type {
   Metadata,
   EtherscanResult,
   AnyCompilation,
+  VerificationExport,
 } from "@ethereum-sourcify/lib-sourcify";
 import {
   SolidityMetadataContract,
@@ -82,6 +83,13 @@ export function getWorkerPoolThreadCounts(availableParallelism: number) {
   );
   return { minThreads, maxThreads };
 }
+
+// The output of the worker, or the verified contract that an immutable proxy points to
+type VerifyOutcome = VerifyOutput & {
+  implementationVerifiedContractId?: string;
+  // The verification export is that of the implementation of the requested proxy
+  followedImmutableProxy?: boolean;
+};
 
 export interface VerificationServiceOptions {
   initCompilers?: boolean;
@@ -512,7 +520,7 @@ export class VerificationService {
       return;
     }
 
-    const creationData = await this.resolveSimilarityCreationData(
+    const creationData = await this.resolveCreationData(
       chainId,
       address,
       runtimeBytecode,
@@ -545,7 +553,7 @@ export class VerificationService {
    * these RPC calls per batch would be wasteful. Failures are non-fatal: without
    * creation data only a runtime match is possible.
    */
-  private async resolveSimilarityCreationData(
+  private async resolveCreationData(
     chainId: string,
     address: string,
     runtimeBytecode: string,
@@ -580,15 +588,12 @@ export class VerificationService {
         txIndex: txReceipt.index ?? undefined,
       };
     } catch (error: any) {
-      logger.debug(
-        "Failed to fetch creation data for similarity verification",
-        {
-          chainId,
-          address,
-          creatorTxHash: resolvedCreatorTxHash,
-          error: error?.message,
-        },
-      );
+      logger.debug("Failed to fetch creation data", {
+        chainId,
+        address,
+        creatorTxHash: resolvedCreatorTxHash,
+        error: error?.message,
+      });
       return {};
     }
   }
@@ -676,8 +681,107 @@ export class VerificationService {
     return this.storeVerificationOutcome(
       verificationId,
       input,
-      this.workerPool.run(input, { name: functionName }),
+      this.runWorkerFollowingImmutableProxy(functionName, input),
     );
+  }
+
+  // For an immutable proxy: stores the proxy and verifies its implementation instead (#1712)
+  private async runWorkerFollowingImmutableProxy(
+    functionName: string,
+    input:
+      | VerifyFromJsonInput
+      | VerifyFromMetadataInput
+      | VerifyFromEtherscanInput
+      | VerifySimilarityInput,
+  ): Promise<VerifyOutcome> {
+    const output: VerifyOutput = await this.workerPool.run(input, {
+      name: functionName,
+    });
+    if (!output.immutableProxyExport) {
+      return output;
+    }
+
+    const { implementationAddress } = output.immutableProxyExport;
+    const needsCreationData = await this.storageService.performServiceOperation(
+      "needsImmutableProxyCreationData",
+      [input.chainId, input.address],
+    );
+    // A creation transaction hash in the request belongs to the proxy
+    const proxyCreationData = needsCreationData
+      ? await this.resolveCreationData(
+          input.chainId,
+          input.address,
+          output.immutableProxyExport.onchainRuntimeBytecode,
+          "creationTransactionHash" in input
+            ? input.creationTransactionHash
+            : undefined,
+        )
+      : {};
+    const { stored, implementationVerifiedContractId } =
+      await this.storageService.performServiceOperation("storeImmutableProxy", [
+        input.chainId,
+        input.address,
+        output.immutableProxyExport,
+        proxyCreationData,
+      ]);
+
+    if (!stored) {
+      // The address has a match of its own, so it stays a normal contract
+      return this.workerPool.run(
+        { ...input, skipImmutableProxyDetection: true },
+        { name: functionName },
+      );
+    }
+
+    if (implementationVerifiedContractId) {
+      logger.info(
+        "Implementation of immutable proxy is already an exact match",
+        {
+          chainId: input.chainId,
+          address: input.address,
+          implementationAddress,
+        },
+      );
+      return { implementationVerifiedContractId };
+    }
+
+    const implementationOutput: VerifyOutput = await this.workerPool.run(
+      {
+        ...input,
+        address: implementationAddress,
+        // The one of the request belongs to the proxy
+        creationTransactionHash: undefined,
+        skipImmutableProxyDetection: true,
+      },
+      { name: functionName },
+    );
+    return { ...implementationOutput, followedImmutableProxy: true };
+  }
+
+  // Jobs for proxies of one implementation are not deduplicated, so another job can store it first
+  private async storeImplementationVerification(
+    verificationId: VerificationJobId,
+    verificationExport: VerificationExport,
+  ): Promise<void> {
+    try {
+      await this.storageService.storeVerification(verificationExport, {
+        verificationId,
+        finishTime: new Date(),
+      });
+    } catch (error) {
+      const implementationVerifiedContractId =
+        await this.storageService.performServiceOperation(
+          "getExactMatchVerifiedContractId",
+          [verificationExport.chainId.toString(), verificationExport.address],
+        );
+      if (!implementationVerifiedContractId) {
+        throw error;
+      }
+      await this.storageService.performServiceOperation(
+        "setJobVerifiedContract",
+        [verificationId, new Date(), implementationVerifiedContractId],
+      );
+    }
   }
 
   /**
@@ -696,12 +800,18 @@ export class VerificationService {
       | VerifyFromMetadataInput
       | VerifyFromEtherscanInput
       | VerifySimilarityInput,
-    pendingOutput: Promise<VerifyOutput>,
+    pendingOutput: Promise<VerifyOutcome>,
   ): Promise<void> {
     try {
       const output = await pendingOutput;
 
-      if (output.verificationExport) {
+      if (output.verificationExport && output.followedImmutableProxy) {
+        await this.storeImplementationVerification(
+          verificationId,
+          output.verificationExport,
+        );
+        return;
+      } else if (output.verificationExport) {
         await this.storageService.storeVerification(output.verificationExport, {
           verificationId,
           finishTime: new Date(),
@@ -709,6 +819,12 @@ export class VerificationService {
         return;
       } else if (output.errorExport) {
         throw new VerifyError(output.errorExport);
+      } else if (output.implementationVerifiedContractId) {
+        await this.storageService.performServiceOperation(
+          "setJobVerifiedContract",
+          [verificationId, new Date(), output.implementationVerifiedContractId],
+        );
+        return;
       }
 
       const errorMessage = `The worker did not return a verification export nor an error export. This should never happen.`;

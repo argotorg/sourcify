@@ -158,6 +158,13 @@ export namespace Tables {
     chain_id: string;
   }
 
+  export interface ImmutableProxy {
+    id: string;
+    deployment_id: string;
+    proxy_type: string;
+    implementation_address: Bytes;
+  }
+
   export interface CompiledContractMetadata {
     compilation_id: string;
     metadata: Metadata;
@@ -343,6 +350,21 @@ export type GetSourcifyMatchByChainAddressWithPropertiesResult = Partial<
       error_signatures: SignatureRepresentations[];
     }
 >;
+
+// The proxy_* columns are set when the requested address is a stored immutable proxy
+export type GetSourcifyMatchFollowingImmutableProxyResult =
+  GetSourcifyMatchByChainAddressWithPropertiesResult & {
+    proxy_type: Nullable<string>;
+    proxy_implementation_address: Nullable<string>;
+    proxy_match_id: Nullable<string>;
+    proxy_verified_at: Nullable<string>;
+    proxy_transaction_hash: Nullable<string>;
+    proxy_block_number: Nullable<string>;
+    proxy_transaction_index: Nullable<string>;
+    proxy_deployer: Nullable<string>;
+    proxy_onchain_runtime_code: Nullable<string>;
+    proxy_onchain_creation_code: Nullable<string>;
+  };
 
 export type GetVerificationJobByIdResult = Pick<
   Tables.VerificationJob,

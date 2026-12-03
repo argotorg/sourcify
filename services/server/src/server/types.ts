@@ -124,7 +124,16 @@ export type ProxyResolution = Partial<ProxyDetectionResult> & {
   onchainRuntimeBytecode?: string;
   onchainCreationBytecode?: Nullable<string>;
   proxyResolutionError?: GenericErrorResponse;
+  // true for a stored immutable proxy: the lookup followed it to the implementation
+  followed?: boolean;
 };
+
+export interface StoreImmutableProxyResult {
+  // false when the address has a match of its own
+  stored: boolean;
+  // Set when the implementation is already an exact match
+  implementationVerifiedContractId?: string;
+}
 
 export type VerificationJobId = string;
 

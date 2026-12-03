@@ -1,9 +1,12 @@
 import { whatsabi } from "@shazow/whatsabi";
 import type { SourcifyChain } from "@ethereum-sourcify/lib-sourcify";
-import { AbiCoder } from "ethers";
+import { AbiCoder, getAddress } from "ethers";
 
 export type ProxyType =
   | "EIP1167Proxy"
+  | "ZeroAgeProxy"
+  | "Push0Proxy"
+  | "VyperProxy"
   | "FixedProxy"
   | "EIP1967Proxy"
   | "GnosisSafeProxy"
@@ -23,11 +26,81 @@ export interface ProxyDetectionResult {
   implementations: Implementation[];
 }
 
-export async function detectAndResolveProxy(
-  bytecode: string,
-  address: string,
-  sourcifyChain: SourcifyChain,
-): Promise<ProxyDetectionResult> {
+// A proxy that forwards every call to an address fixed in its bytecode
+export interface ImmutableProxy {
+  proxyType: ProxyType;
+  implementationAddress: string;
+}
+
+// The whole runtime code is prefix + implementation address + suffix
+const IMMUTABLE_PROXY_STUBS: {
+  proxyType: ProxyType;
+  prefix: string;
+  suffix: string;
+  // Data after the stub is never executed (immutable arguments, ERC-6551)
+  allowsAppendedData?: boolean;
+}[] = [
+  {
+    proxyType: "EIP1167Proxy",
+    prefix: "363d3d373d3d3d363d73",
+    suffix: "5af43d82803e903d91602b57fd5bf3",
+    allowsAppendedData: true,
+  },
+  {
+    // 44-byte form by 0age, used by Solady `LibClone.clone`
+    proxyType: "ZeroAgeProxy",
+    prefix: "3d3d3d3d363d3d37363d73",
+    suffix: "5af43d3d93803e602a57fd5bf3",
+  },
+  {
+    // Solady `LibClone.clone_PUSH0`
+    proxyType: "Push0Proxy",
+    prefix: "5f5f365f5f37365f73",
+    suffix: "5af43d5f5f3e6029573d5ffd5b3d5ff3",
+  },
+  {
+    // Vyper `create_forwarder_to`
+    proxyType: "VyperProxy",
+    prefix: "366000600037611000600036600073",
+    suffix: "5af4602c57600080fd5b6110006000f3",
+  },
+];
+
+const ADDRESS_HEX_LENGTH = 40;
+
+// The stub must be the whole code, so a contract with its own logic never matches
+export function matchImmutableProxyStub(
+  runtimeBytecode: string,
+): ImmutableProxy | null {
+  const code = (
+    runtimeBytecode.startsWith("0x")
+      ? runtimeBytecode.slice(2)
+      : runtimeBytecode
+  ).toLowerCase();
+
+  for (const stub of IMMUTABLE_PROXY_STUBS) {
+    if (!code.startsWith(stub.prefix)) {
+      continue;
+    }
+    const addressEnd = stub.prefix.length + ADDRESS_HEX_LENGTH;
+    const afterAddress = code.slice(addressEnd);
+    const hasSuffix = stub.allowsAppendedData
+      ? afterAddress.startsWith(stub.suffix)
+      : afterAddress === stub.suffix;
+    if (hasSuffix) {
+      return {
+        proxyType: stub.proxyType,
+        implementationAddress: getAddress(
+          `0x${code.slice(stub.prefix.length, addressEnd)}`,
+        ),
+      };
+    }
+  }
+  return null;
+}
+
+// Runs only the proxy detection of whatsabi on the given bytecode
+async function autoloadProxies(bytecode: string, address: string) {
   // Pass our bytecode to whatsabi so it does not need to fetch it from an rpc
   const codeCache = {
     [address]: bytecode,
@@ -41,12 +114,48 @@ export async function detectAndResolveProxy(
   );
 
   // Detect proxies but skip other functionalities of whatsabi
-  const detectionResult = await whatsabi.autoload(address, {
+  return whatsabi.autoload(address, {
     provider: cachedCodeProvider,
     abiLoader: false,
     signatureLookup: false,
     followProxies: false,
   });
+}
+
+function findFixedProxy(
+  proxyResolvers: whatsabi.proxies.ProxyResolver[],
+  immutableProxy: ImmutableProxy,
+) {
+  return proxyResolvers.find(
+    (proxy): proxy is whatsabi.proxies.FixedProxyResolver =>
+      proxy instanceof whatsabi.proxies.FixedProxyResolver &&
+      proxy.resolvedAddress.toLowerCase() ===
+        immutableProxy.implementationAddress.toLowerCase(),
+  );
+}
+
+// Needs no RPC call. whatsabi must find the same address as the stub check.
+export async function detectImmutableProxy(
+  runtimeBytecode: string,
+  address: string,
+): Promise<ImmutableProxy | null> {
+  // Cheap check first, most contracts are not immutable proxies
+  const immutableProxy = matchImmutableProxyStub(runtimeBytecode);
+  if (!immutableProxy) {
+    return null;
+  }
+  const detectionResult = await autoloadProxies(runtimeBytecode, address);
+  return findFixedProxy(detectionResult.proxies, immutableProxy)
+    ? immutableProxy
+    : null;
+}
+
+export async function detectAndResolveProxy(
+  bytecode: string,
+  address: string,
+  sourcifyChain: SourcifyChain,
+): Promise<ProxyDetectionResult> {
+  const detectionResult = await autoloadProxies(bytecode, address);
 
   // Ignore contracts that have CREATE opcodes as they could falsely be detected as proxies.
   if (detectionResult.isFactory) {
@@ -61,14 +170,14 @@ export async function detectAndResolveProxy(
   // Most of the assumptions here are based on the proxy detection experiments in:
   // https://github.com/sourcifyeth/data-analysis-scripts
 
-  const fixedProxy = proxyResolvers.find(
-    (proxy) => proxy instanceof whatsabi.proxies.FixedProxyResolver,
-  );
-  // Only return EIP1167Proxies because whatsabi can falsely detect non-proxy contracts as FixedProxies (e.g. libraries)
-  if (fixedProxy && isEIP1167Proxy(bytecode, fixedProxy.resolvedAddress)) {
+  // Only return the known immutable proxy stubs because whatsabi can falsely detect non-proxy contracts as FixedProxies (e.g. libraries)
+  const immutableProxy = matchImmutableProxyStub(bytecode);
+  const fixedProxy =
+    immutableProxy && findFixedProxy(proxyResolvers, immutableProxy);
+  if (immutableProxy && fixedProxy) {
     return {
       isProxy: true,
-      proxyType: "EIP1167Proxy",
+      proxyType: immutableProxy.proxyType,
       implementations: [{ address: fixedProxy.resolvedAddress }],
     };
   }
@@ -126,17 +235,4 @@ export async function detectAndResolveProxy(
   }
 
   return { isProxy: false, proxyType: null, implementations: [] };
-}
-
-function isEIP1167Proxy(bytecode: string, resolvedAddress: string): boolean {
-  // The EIP-1167 minimal proxy stub sits at the *start* of the runtime bytecode.
-  // We must anchor the match at the beginning (not the end): "clones with immutable
-  // args" (e.g. OpenZeppelin `Clones.cloneWithImmutableArgs`) append per-clone
-  // argument bytes *after* the stub, so those clones do not end with the stub.
-  const normalizedBytecode = (
-    bytecode.startsWith("0x") ? bytecode.slice(2) : bytecode
-  ).toLowerCase();
-  return normalizedBytecode.startsWith(
-    `363d3d373d3d3d363d73${resolvedAddress.slice(2).toLowerCase()}5af43d82803e903d91602b57fd5bf3`,
-  );
 }
