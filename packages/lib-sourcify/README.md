@@ -10,6 +10,8 @@ lib-sourcify provides tools to validate, compile, and verify smart contracts.
 
 The library supports verification with Solidity metadata.json and with both Solidity and Vyper's standard-JSON input formats
 
+Solidity compilations from 0.4.7 through 0.5.12 recover `storageLayout` from the original compiler AST. On releases before 0.4.9, layout IDs count AST nodes starting at one in preorder, visiting source paths in lexical order. These IDs identify declarations within the supplied source bundle. The standalone `generateHistoricalSolidityStorageLayout` helper also accepts 0.4.0 through 0.4.6. Automatic recovery starts at 0.4.7, when bytecode metadata began binding the source to the shared compilation row.
+
 ## Installation
 
 ```bash
