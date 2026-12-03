@@ -223,6 +223,12 @@ export function extractImmutablesTransformation(
   const onchainRuntimeBytecode = onchainRuntimeBytecodeWith0x.slice(2);
   let populatedRecompiledBytecode = populatedRecompiledBytecodeWith0x.slice(2);
 
+  // An immutable with different values at different references is reported and refused
+  // The keys can come from user input (Yul). Objects without a prototype keep keys such as "toString" safe.
+  const inconsistentImmutables: { [astId: string]: string[] } =
+    Object.create(null);
+  const seenValues: { [astId: string]: string } = Object.create(null);
+
   const immutableReferenceEntries: Array<{
     astId: string;
     reference: { length: number; start: number };
@@ -259,6 +265,16 @@ export function extractImmutablesTransformation(
       );
     }
 
+    const seenValue = seenValues[astId];
+    if (seenValue === undefined) {
+      seenValues[astId] = immutableValue;
+    } else if (seenValue !== immutableValue) {
+      const values = (inconsistentImmutables[astId] ??= [`0x${seenValue}`]);
+      if (!values.includes(`0x${immutableValue}`)) {
+        values.push(`0x${immutableValue}`);
+      }
+    }
+
     // Save the transformation
     transformations.push(
       ImmutablesTransformation(
@@ -292,6 +308,10 @@ export function extractImmutablesTransformation(
     populatedRecompiledBytecode: '0x' + populatedRecompiledBytecode,
     transformations,
     transformationValues,
+    inconsistentImmutables:
+      Object.keys(inconsistentImmutables).length > 0
+        ? inconsistentImmutables
+        : undefined,
   };
 }
 

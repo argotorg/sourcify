@@ -525,6 +525,76 @@ describe('extractLibrariesTransformation', () => {
   });
 });
 
+describe('extractImmutablesTransformation', () => {
+  const VALUE_A = '00'.repeat(12) + ADDRESS_A;
+  const VALUE_B = '00'.repeat(12) + ADDRESS_B;
+  const placeholder = '00'.repeat(32);
+  // 0x | 6080 | <immutable> | aa | <immutable> | 00
+  const template = `0x6080${placeholder}aa${placeholder}00`;
+  const immutableReferences = {
+    '7': [
+      { start: 2, length: 32 },
+      { start: 35, length: 32 },
+    ],
+  };
+
+  it('accepts the same value at every reference', () => {
+    const onchain = `0x6080${VALUE_A}aa${VALUE_A}00`;
+    const result = extractImmutablesTransformation(
+      template,
+      onchain,
+      immutableReferences,
+      AuxdataStyle.SOLIDITY,
+    );
+    expect(result.inconsistentImmutables).to.be.undefined;
+    expect(result.populatedRecompiledBytecode).to.equal(onchain);
+    expect(result.transformationValues.immutables).to.deep.equal({
+      '7': '0x' + VALUE_A,
+    });
+    expect(result.transformations).to.have.lengthOf(2);
+  });
+
+  it('reports an immutable with different values', () => {
+    const onchain = `0x6080${VALUE_A}aa${VALUE_B}00`;
+    const result = extractImmutablesTransformation(
+      template,
+      onchain,
+      immutableReferences,
+      AuxdataStyle.SOLIDITY,
+    );
+    expect(result.inconsistentImmutables).to.deep.equal({
+      '7': ['0x' + VALUE_A, '0x' + VALUE_B],
+    });
+  });
+
+  it('handles immutable names that are members of Object.prototype', () => {
+    // A Yul contract selects the names of its immutables
+    for (const name of ['toString', 'constructor', '__proto__']) {
+      const references = {
+        [name]: immutableReferences['7'],
+      };
+      expect(
+        extractImmutablesTransformation(
+          template,
+          `0x6080${VALUE_A}aa${VALUE_A}00`,
+          references,
+          AuxdataStyle.SOLIDITY,
+        ).inconsistentImmutables,
+        name,
+      ).to.be.undefined;
+      expect(
+        extractImmutablesTransformation(
+          template,
+          `0x6080${VALUE_A}aa${VALUE_B}00`,
+          references,
+          AuxdataStyle.SOLIDITY,
+        ).inconsistentImmutables?.[name],
+        name,
+      ).to.deep.equal(['0x' + VALUE_A, '0x' + VALUE_B]);
+    }
+  });
+});
+
 describe('isLibraryDeployAddressValid', () => {
   const pad = (address: string, length: number) =>
     address.padStart(length * 2, '0');
