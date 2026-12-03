@@ -256,6 +256,8 @@ const solc = new Solc('/path/to/solc/repo', '/path/to/solcjs/repo');
 
 ### Vyper Compiler Example
 
+Vyper verifications expose a native transient storage layout when the compiler emits that namespace and its creation bytecode includes the source integrity hash. For a historical source bundle compiled before 0.4.1b4, see the [offline layout extractor](../../scripts/vyper-storage-layout/README.md).
+
 ```typescript
 import { useVyperCompiler } from '@ethereum-sourcify/compilers';
 

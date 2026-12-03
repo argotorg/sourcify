@@ -224,7 +224,7 @@ paths:
         - `userdoc` – user-facing NatSpec documentation
         - `devdoc` – developer NatSpec documentation
         - `storageLayout` – contract storage layout
-        - `transientStorageLayout` – transient storage layout (Solidity >= 0.8.24)
+        - `transientStorageLayout` – transient storage layout (Solidity >= 0.8.24 or source-bound native Vyper layouts from 0.4.1b4)
         - `additionalInput` – extra top-level compiler input fields (e.g. Vyper `storage_layout_overrides`)
         - `stdJsonInput` – full standard JSON compiler input
         - `stdJsonOutput` – full standard JSON compiler output
@@ -241,7 +241,7 @@ paths:
       parameters:
         - name: fields
           in: query
-          description: Comma-separated list of fields to include in the response. Can also be `all` to return every available field. See the endpoint description for the full list of available fields. `all` includes all source files and the full standard JSON input and output, so it is expensive. Do not use `all` in loops. Request only the fields that you need.
+          description: Comma-separated list of fields to include in the response. Request `storageLayout,transientStorageLayout` to retrieve both layout namespaces. Can also be `all` to return every available field. See the endpoint description for the full list of available fields. `all` includes all source files and the full standard JSON input and output, so it is expensive. Do not use `all` in loops. Request only the fields that you need.
           allowReserved: true
           schema:
             type: string
@@ -854,10 +854,9 @@ components:
                   metadata:
                     type: object
                   storageLayout:
-                    type: object
-                    description: "Storage layout of the contract. Format differs by language: Solidity uses `{storage: [...], types: {...}}`, Vyper uses `{variableName: {type, slot, n_slots}}`."
+                    $ref: "#/components/schemas/ContractStorageLayout"
                   transientStorageLayout:
-                    type: object
+                    $ref: "#/components/schemas/ContractTransientStorageLayout"
                   userdoc:
                     type: object
                   devdoc:
@@ -939,10 +938,9 @@ components:
                               devdoc:
                                 type: object
                               storageLayout:
-                                type: object
-                                description: "Storage layout of the contract. Format differs by language: Solidity uses `{storage: [...], types: {...}}`, Vyper uses `{variableName: {type, slot, n_slots}}`."
+                                $ref: "#/components/schemas/ContractStorageLayout"
                               transientStorageLayout:
-                                type: object
+                                $ref: "#/components/schemas/ContractTransientStorageLayout"
                               metadata:
                                 type: string
                                 description: Serialized JSON string
@@ -1418,6 +1416,14 @@ components:
                 message: The verification job with id 461157eb-e4ea-4c5f-9aec-04c56924fd96 was not found
                 errorId: 1ac6b91a-0605-4459-93dc-18f210a70192
   schemas:
+    ContractStorageLayout:
+      type: object
+      nullable: true
+      description: "Solidity returns an ordered storage list and a type table. Vyper maps variable names to entries containing type, slot and n_slots. Initialized modules can contain nested entries."
+    ContractTransientStorageLayout:
+      type: object
+      nullable: true
+      description: "Vyper returns the compiler's transient namespace when present and its creation bytecode includes the source integrity hash. Entries contain type, slot and n_slots, and initialized modules may have nested entries."
     GenericErrorResponse:
       type: object
       title: GenericErrorResponse

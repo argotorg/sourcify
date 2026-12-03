@@ -1,3 +1,4 @@
+import { dataLength, isBytesLike } from 'ethers';
 import type { AbstractCompilation } from '../Compilation/AbstractCompilation';
 import { findContractInCompilerOutput } from '../Compilation/AbstractCompilation';
 import { logDebug, logInfo, logWarn } from '../logger';
@@ -38,6 +39,7 @@ import type {
 import { SolidityBugType, VerificationError } from './VerificationTypes';
 import type {
   VyperOutputContract,
+  VyperJsonInput,
   ImmutableReferences,
   SolidityOutputContract,
   FeOutputContract,
@@ -81,6 +83,35 @@ function auxdataLacksMetadataOrIntegrityHash(
   } catch {
     return true;
   }
+}
+
+function getTransientStorageLayout(
+  compilation: AbstractCompilation,
+  output:
+    SolidityOutputContract | VyperOutputContract | FeOutputContract | undefined,
+  creationBytecode: string | undefined,
+) {
+  const flat = (output as SolidityOutputContract)?.transientStorageLayout;
+  if (compilation.language !== 'Vyper') return flat;
+  const native =
+    (output as VyperOutputContract)?.layout?.transient_storage_layout ?? flat;
+  if (
+    !native ||
+    !creationBytecode ||
+    (compilation.jsonInput as VyperJsonInput).settings?.bytecodeMetadata ===
+      false
+  ) {
+    return undefined;
+  }
+  // A Vyper compiled_contracts row is shared by bytecode identity. The
+  // creation trailer must bind this new source-specific artifact to that row.
+  try {
+    const { integrity } = decodeBytecode(creationBytecode, AuxdataStyle.VYPER);
+    if (isBytesLike(integrity) && dataLength(integrity) === 32) return native;
+  } catch {
+    // The compiler can omit its metadata trailer.
+  }
+  return undefined;
 }
 
 export class Verification {
@@ -935,9 +966,11 @@ export class Verification {
             (contractCompilerOutput as SolidityOutputContract)?.storageLayout ||
             (contractCompilerOutput as VyperOutputContract)?.layout
               ?.storage_layout,
-          transientStorageLayout: (
-            contractCompilerOutput as SolidityOutputContract
-          )?.transientStorageLayout,
+          transientStorageLayout: getTransientStorageLayout(
+            this.compilation,
+            contractCompilerOutput,
+            recompiledCreationBytecode,
+          ),
           evm: {
             bytecode: {
               sourceMap: (

@@ -158,8 +158,13 @@ export class VyperCompilation extends AbstractCompilation {
       outputs.push('devdoc');
     }
 
-    // layout is only supported from 0.4.1 onwards (including betas and rcs)
-    if (gte(this.compilerVersionCompatibleWithSemver, '0.4.1')) {
+    // The Standard JSON formatter began returning layout in 0.4.1b4.
+    const layoutVersion = this.compilerVersion
+      .split('+')[0]
+      .replace(/(\d)a(\d+)/, '$1-alpha.$2')
+      .replace(/(\d)b(\d+)/, '$1-beta.$2')
+      .replace(/(\d)rc(\d+)/, '$1-rc.$2');
+    if (gte(layoutVersion, '0.4.1-beta.4')) {
       outputs.push('layout');
     }
 
@@ -173,9 +178,17 @@ export class VyperCompilation extends AbstractCompilation {
       outputs.push('evm.bytecode.sourceMap');
     }
 
-    const outputSelection = {
+    const outputSelection: Record<string, string[]> = {
       [this.compilationTarget.path]: outputs,
     };
+    // The legacy Standard JSON formatter indexes this map for every source.
+    // Module-capable releases compile only the selected targets.
+    if (lt(this.compilerVersionCompatibleWithSemver, '0.4.0-0')) {
+      for (const path of Object.keys(this.jsonInput.sources)) {
+        if (path !== this.compilationTarget.path)
+          outputSelection[path] = ['ast'];
+      }
+    }
     this.jsonInput.settings = { ...this.jsonInput.settings, outputSelection };
   }
 

@@ -311,6 +311,13 @@ describe("Specific Verification Cases", function () {
     await testVerificationCase(vyperTestConstructorArgumentsAndImmutables);
   });
 
+  it("stores and returns a source-bound Vyper transient storage layout", async () => {
+    const testCase = (
+      await import("./testdata/vyper/transient_storage_layout.json")
+    ).default as unknown as VerificationTestCase;
+    await testVerificationCase(testCase);
+  });
+
   it("should verify a Vyper contract with storage_layout_overrides", async () => {
     const vyperTestStorageLayoutOverrides = (
       await import("./testdata/vyper/storage_layout_overrides.json")
