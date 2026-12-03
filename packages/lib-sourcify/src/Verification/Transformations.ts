@@ -175,6 +175,37 @@ export function extractCallProtectionTransformation(
   };
 }
 
+// Solidity libraries compiled via IR keep the call protection address in this immutable.
+export const LIBRARY_DEPLOY_ADDRESS_IMMUTABLE = 'library_deploy_address';
+
+// Returns false when a reference of the library call protection immutable has a wrong onchain value.
+// The value must be the contract address, or the zero placeholder of the compiler output.
+export function isLibraryDeployAddressValid(
+  onchainRuntimeBytecodeWith0x: string,
+  immutableReferences: ImmutableReferences,
+  language: CompilationLanguage,
+  address: string,
+): boolean {
+  const references = immutableReferences[LIBRARY_DEPLOY_ADDRESS_IMMUTABLE];
+  if (language !== 'Solidity' || !references) {
+    return true;
+  }
+  const addressHex = address.toLowerCase().replace(/^0x/, '');
+  if (!/^[0-9a-f]{40}$/.test(addressHex)) {
+    return false;
+  }
+  const onchainRuntimeBytecode = onchainRuntimeBytecodeWith0x
+    .slice(2)
+    .toLowerCase();
+  return references.every(({ start, length }) => {
+    const value = onchainRuntimeBytecode.slice(start * 2, (start + length) * 2);
+    return (
+      value === addressHex.padStart(length * 2, '0') ||
+      value === '00'.repeat(length)
+    );
+  });
+}
+
 /**
  * Replaces the values of the immutable variables in the (onchain) deployed bytecode with zeros, so that the bytecode can be compared with the (offchain) recompiled bytecode.
  * Easier this way because we can simply replace with zeros

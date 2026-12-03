@@ -5,6 +5,7 @@ import type { ChildProcess } from 'child_process';
 import {
   AbiCoder,
   Contract,
+  getCreateAddress,
   Interface,
   type JsonRpcSigner,
   type Log,
@@ -1314,6 +1315,88 @@ library MathLib {
         .and.have.property('code', 'no_match');
       expect(otherOperand.status.runtimeMatch).to.be.null;
       expect(otherOperand.status.creationMatch).to.be.null;
+    });
+
+    it('refuses a match when the call protection immutable of a viaIR library is not the contract address', async () => {
+      const content = `// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+library Counter {
+    function increment(uint256[] storage values) external {
+        values.push(1);
+    }
+}
+`;
+      // The optimizer is off. With the optimizer on, a mismatch gives the extra_file_input_bug error.
+      const jsonInput = {
+        language: 'Solidity',
+        sources: { 'Counter.sol': { content } },
+        settings: {
+          viaIR: true,
+          optimizer: { enabled: false, runs: 200 },
+          outputSelection: { '*': { '*': ['*'] } },
+        },
+      } as unknown as SolidityJsonInput;
+      const makeCompilation = () =>
+        new SolidityCompilation(solc, '0.8.26+commit.8a97fa7a', jsonInput, {
+          name: 'Counter',
+          path: 'Counter.sol',
+        });
+
+      const compiled = makeCompilation();
+      await compiled.compile();
+      const references = compiled.immutableReferences.library_deploy_address;
+      expect(references).to.have.length.greaterThan(0);
+
+      // Patch the immutable by hand, like a deployer with raw bytecode could
+      const setDeployAddress = (address: string) => {
+        let bytecode = compiled.runtimeBytecode;
+        references.forEach((ref) => {
+          const start = ref.start * 2 + 2;
+          bytecode =
+            bytecode.slice(0, start) +
+            address
+              .slice(2)
+              .toLowerCase()
+              .padStart(ref.length * 2, '0') +
+            bytecode.slice(start + ref.length * 2);
+        });
+        return bytecode;
+      };
+
+      // Control: the immutable is the contract address
+      const expectedAddress = getCreateAddress({
+        from: await signer.getAddress(),
+        nonce: await signer.getNonce(),
+      });
+      const honestAddress = await deployRuntimeBytecode(
+        setDeployAddress(expectedAddress),
+      );
+      expect(honestAddress).to.equal(expectedAddress);
+      const honest = new Verification(
+        makeCompilation(),
+        sourcifyChainHardhat,
+        honestAddress,
+      );
+      await honest.verify();
+      expectVerification(honest, {
+        status: { runtimeMatch: 'perfect', creationMatch: null },
+      });
+
+      // The immutable is another address
+      const otherAddress = await deployRuntimeBytecode(
+        setDeployAddress(UNUSED_ADDRESS),
+      );
+      const other = new Verification(
+        makeCompilation(),
+        sourcifyChainHardhat,
+        otherAddress,
+      );
+      await expect(other.verify())
+        .to.eventually.be.rejectedWith()
+        .and.have.property('code', 'no_match');
+      expect(other.status.runtimeMatch).to.be.null;
+      expect(other.status.creationMatch).to.be.null;
     });
 
     it('refuses a match when one library is linked to different addresses', async () => {

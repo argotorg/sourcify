@@ -25,6 +25,7 @@ import {
   extractAuxdataTransformation,
   CALL_PROTECTION_GUARD,
   extractCallProtectionTransformation,
+  isLibraryDeployAddressValid,
   extractConstructorArgumentsTransformation,
   extractImmutablesTransformation,
   extractLibrariesTransformation,
@@ -668,6 +669,24 @@ export class Verification {
           chainId: this.sourcifyChain.chainId,
         },
       );
+    }
+
+    if (
+      !isLibraryDeployAddressValid(
+        this.onchainRuntimeBytecode,
+        this.compilation.immutableReferences,
+        this.compilation.language,
+        this.address,
+      )
+    ) {
+      logWarn(
+        'Onchain library call protection immutable is not the contract address, refusing match',
+        {
+          address: this.address,
+          chainId: this.sourcifyChain.chainId,
+        },
+      );
+      return;
     }
 
     // Handle immutable references
