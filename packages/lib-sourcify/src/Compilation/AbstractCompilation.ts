@@ -70,6 +70,13 @@ export abstract class AbstractCompilation {
   jsonInput: SolidityJsonInput | VyperJsonInput | FeJsonInput;
 
   protected _metadata?: Metadata;
+  /**
+   * The metadata exactly as the compiler emitted it. The compiler hashes these
+   * bytes into the bytecode, so only this text gives the metadata hash. A
+   * JSON.parse + JSON.stringify round trip can change the bytes: the compiler
+   * escapes non-ASCII characters as \uXXXX, JSON.stringify does not.
+   */
+  protected _metadataText?: string;
   compilerOutput?: SolidityOutput | VyperOutput | FeOutput;
   compilationTime?: number;
 
@@ -199,6 +206,14 @@ export abstract class AbstractCompilation {
 
   get metadata() {
     return this._metadata;
+  }
+
+  /**
+   * The compiler's own metadata string, or undefined when the metadata did not
+   * come from compiler output (e.g. set with setMetadata).
+   */
+  get metadataText() {
+    return this._metadataText;
   }
 
   get sources() {
