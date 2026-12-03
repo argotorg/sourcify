@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## @ethereum-sourcify/lib-sourcify@3.8.3 - 2026-12-03
+
+- fix(lib-sourcify): prevent prototype pollution in library conversion (#3096)
+- fix(lib-sourcify): check the call protection immutable of viaIR libraries
+- fix(lib-sourcify): harden the fetch of missing sources from the IPFS gateway and limit its total time
+- fix(lib-sourcify): refuse a runtime match when one immutable has different values at its references
+
 ## @ethereum-sourcify/lib-sourcify@3.8.2 - 2026-11-30
 
 - Update dependencies

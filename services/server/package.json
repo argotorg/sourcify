@@ -1,6 +1,6 @@
 {
   "name": "sourcify-server",
-  "version": "4.4.1",
+  "version": "4.4.2",
   "description": "Solidity metadata-based re-compilation and source verification tool",
   "main": "dist/server/server.js",
   "types": "dist/server/server.d.ts",
@@ -50,7 +50,7 @@
     "@aws-sdk/client-s3": "3.1170.0",
     "@ethereum-sourcify/bytecode-utils": "^1.7.2",
     "@ethereum-sourcify/compilers": "^1.4.2",
-    "@ethereum-sourcify/lib-sourcify": "^3.8.2",
+    "@ethereum-sourcify/lib-sourcify": "^3.8.3",
     "@google-cloud/cloud-sql-connector": "1.13.0",
     "@shazow/whatsabi": "0.30.0",
     "@solidity-parser/parser": "0.20.2",
@@ -75,7 +75,7 @@
     "yamljs": "0.3.0"
   },
   "devDependencies": {
-    "@ethereum-sourcify/test-helpers": "^1.0.9",
+    "@ethereum-sourcify/test-helpers": "^1.0.10",
     "@types/bunyan": "1.8.11",
     "@types/chai": "4.3.20",
     "@types/chai-as-promised": "8.0.2",

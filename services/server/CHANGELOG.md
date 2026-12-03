@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## sourcify-server@4.4.2 - 2026-12-03
+
+- fix(server): authenticate the private API without the OpenAPI validator, and validate HEAD requests as GET
+- Update dependencies
+
 ## sourcify-server@4.4.1 - 2026-11-30
 
 - fix(server): do not exit at startup when an explorer chain list request fails (#3083)
