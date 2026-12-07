@@ -815,5 +815,110 @@ describe("EtherscanVerifyApiService", function () {
       sinon.assert.notCalled(fetchStub);
       sinon.assert.notCalled(upsertStub);
     });
+
+    // On 2026-12-04 two production instances started while the Routescan
+    // mainnet list did not answer in 5 s. They submitted nothing to Routescan
+    // until they stopped, days later.
+    it("loads the chain list again at a submission 5 minutes after a failed load", async () => {
+      const clock = sandbox.useFakeTimers({
+        now: Date.now(),
+        toFake: ["Date"],
+      });
+      const upsertStub = sandbox.stub().resolves();
+      const service = createServiceWithoutChainList(
+        WStorageIdentifiers.RoutescanVerify,
+        upsertStub,
+      );
+      fetchStub.rejects(new Error("The operation was aborted due to timeout"));
+      await service.init();
+      expect(service.getApiUrl("checkverifystatus", chainId)).to.equal(
+        undefined,
+      );
+
+      const jobData = {
+        verificationId: "verification-job-id",
+        finishTime: new Date(),
+      };
+      fetchStub.reset();
+      fetchStub.callsFake(async (url) =>
+        chainLists[url]
+          ? jsonResponse(chainLists[url])
+          : mockFetchResponse({ status: "1", message: "OK", result: "guid" }),
+      );
+
+      // Too early: no new attempt
+      clock.tick(4 * 60 * 1000);
+      await service.storeVerification(
+        structuredClone(MockVerificationExport),
+        jobData,
+      );
+      sinon.assert.notCalled(fetchStub);
+
+      // Due: the list loads, and the submission goes out
+      clock.tick(60 * 1000);
+      await service.storeVerification(
+        structuredClone(MockVerificationExport),
+        jobData,
+      );
+      expect(fetchStub.getCalls().map((call) => call.args[0])).to.deep.equal([
+        ROUTESCAN_MAINNET_LIST,
+        ROUTESCAN_TESTNET_LIST,
+        `https://api.routescan.io/v2/network/mainnet/evm/${chainId}/etherscan/api?module=contract&action=verifysourcecode&chainid=${chainId}`,
+      ]);
+      sinon.assert.calledOnce(upsertStub);
+    });
+
+    it("does not load a chain list again after a successful load", async () => {
+      const clock = sandbox.useFakeTimers({
+        now: Date.now(),
+        toFake: ["Date"],
+      });
+      const service = createServiceWithoutChainList(
+        WStorageIdentifiers.RoutescanVerify,
+      );
+      fetchStub.callsFake(async (url) =>
+        chainLists[url]
+          ? jsonResponse(chainLists[url])
+          : mockFetchResponse({ status: "1", message: "OK", result: "guid" }),
+      );
+      await service.init();
+      fetchStub.resetHistory();
+
+      clock.tick(60 * 60 * 1000);
+      await service.storeVerification(structuredClone(MockVerificationExport), {
+        verificationId: "verification-job-id",
+        finishTime: new Date(),
+      });
+
+      expect(fetchStub.getCalls().map((call) => call.args[0])).to.not.include(
+        ROUTESCAN_MAINNET_LIST,
+      );
+    });
+
+    it("skips Routescan chains that the Routescan API does not serve", async () => {
+      const service = createServiceWithoutChainList(
+        WStorageIdentifiers.RoutescanVerify,
+      );
+      // Base is in the mainnet list with publicApi: false. The API answers
+      // "chain not supported" to each submission for it.
+      fetchStub.callsFake(async (url) =>
+        jsonResponse(
+          url === ROUTESCAN_MAINNET_LIST
+            ? {
+                items: [
+                  { chainId: "1", evmChainId: "1", publicApi: true },
+                  { chainId: "8453", evmChainId: "8453", publicApi: false },
+                ],
+              }
+            : { items: [] },
+        ),
+      );
+
+      await service.init();
+
+      expect(service.getApiUrl("checkverifystatus", 1)).to.be.a("string");
+      expect(service.getApiUrl("checkverifystatus", 8453)).to.equal(undefined);
+      expect(service.getExplorerUrl(8453)).to.equal(undefined);
+    });
   });
 });

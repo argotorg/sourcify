@@ -31,6 +31,9 @@ const MAX_ERROR_RESPONSE_BODY_LENGTH = 500;
 // Time limit of one chain list request. The server waits for these requests
 // at startup, so a slow explorer must not block it.
 const CHAINLIST_REQUEST_TIMEOUT_MS = 5000;
+// If the chain list could not be loaded at startup, the service tries again
+// at the next submission, but at most once in this interval.
+const CHAINLIST_RETRY_INTERVAL_MS = 5 * 60 * 1000;
 const ROUTESCAN_CHAINLIST_ENDPOINTS = [
   {
     workspace: "mainnet",
@@ -213,6 +216,10 @@ interface RoutescanChainApiResult {
   items: {
     chainId: string | number;
     evmChainId: string | number;
+    // False for chains that Routescan shows in its explorer but does not
+    // serve in its Etherscan-compatible API (e.g. Base, OP Mainnet). The API
+    // answers "chain not supported" to each submission for these chains.
+    publicApi?: boolean;
   }[];
 }
 
@@ -262,7 +269,9 @@ const fetchRoutescanInformation = async (): Promise<VerifierInformation> => {
     for (const entry of payload.items) {
       if (entry == null) continue;
 
-      const { chainId, evmChainId } = entry;
+      const { chainId, evmChainId, publicApi } = entry;
+
+      if (publicApi === false) continue;
 
       if (
         chainId === undefined ||
@@ -451,6 +460,10 @@ export class EtherscanVerifyApiService implements WStorageService {
 
   private readonly options: Required<EtherscanVerifyApiServiceOptions>;
   private readonly abortController: AbortController;
+  // Set when init() could not load the chain list from the explorer
+  private chainListLoadFailed = false;
+  private lastChainListAttempt = 0;
+  private chainListLoad?: Promise<void>;
 
   constructor(
     identifier: EtherscanVerifyApiIdentifiers,
@@ -473,37 +486,81 @@ export class EtherscanVerifyApiService implements WStorageService {
       !this.options.chainInformation ||
       Object.keys(this.options.chainInformation).length === 0
     ) {
-      let fetchChainInformation: () => Promise<VerifierInformation>;
-      switch (this.IDENTIFIER) {
-        case WStorageIdentifiers.EtherscanVerify:
-          fetchChainInformation = fetchEtherscanInformation;
-          break;
-        case WStorageIdentifiers.BlockscoutVerify:
-          fetchChainInformation = fetchBlockscoutInformation;
-          break;
-        case WStorageIdentifiers.RoutescanVerify:
-          fetchChainInformation = fetchRoutescanInformation;
-          break;
-        default:
-          // A programming mistake, not a failed download: keep it an error
-          throw new Error(`Unsupported verifier: ${this.IDENTIFIER}`);
-      }
+      await this.loadChainInformation();
+    }
+    return true;
+  }
 
-      // The explorers are optional targets. A chain list that cannot be
-      // loaded must not stop the server (#3081). Without its list, the
-      // service submits nothing to this explorer until the next start.
-      try {
-        const { apiUrls, explorerUrls } = await fetchChainInformation();
-        this.options.chainInformation.apiUrls = apiUrls;
-        this.options.chainInformation.explorerUrls = explorerUrls;
-      } catch (error) {
+  private async loadChainInformation(): Promise<void> {
+    let fetchChainInformation: () => Promise<VerifierInformation>;
+    switch (this.IDENTIFIER) {
+      case WStorageIdentifiers.EtherscanVerify:
+        fetchChainInformation = fetchEtherscanInformation;
+        break;
+      case WStorageIdentifiers.BlockscoutVerify:
+        fetchChainInformation = fetchBlockscoutInformation;
+        break;
+      case WStorageIdentifiers.RoutescanVerify:
+        fetchChainInformation = fetchRoutescanInformation;
+        break;
+      default:
+        // A programming mistake, not a failed download: keep it an error
+        throw new Error(`Unsupported verifier: ${this.IDENTIFIER}`);
+    }
+
+    // The explorers are optional targets. A chain list that cannot be
+    // loaded must not stop the server (#3081). Without its list, the
+    // service submits nothing to this explorer until a later attempt
+    // succeeds (see reloadChainInformationIfDue).
+    this.lastChainListAttempt = Date.now();
+    try {
+      const { apiUrls, explorerUrls } = await fetchChainInformation();
+      this.options.chainInformation.apiUrls = apiUrls;
+      this.options.chainInformation.explorerUrls = explorerUrls;
+      if (this.chainListLoadFailed) {
+        logger.info("Loaded the explorer chain list after a failed attempt", {
+          identifier: this.IDENTIFIER,
+        });
+      }
+      this.chainListLoadFailed = false;
+    } catch (error) {
+      // A failed retry has its own message: the startup message is the
+      // signal that an instance started without the list.
+      if (this.chainListLoadFailed) {
+        logger.warn("Failed again to load the explorer chain list", {
+          identifier: this.IDENTIFIER,
+          error,
+        });
+      } else {
         logger.error(
           "Failed to load the explorer chain list. No verification is submitted to this explorer",
           { identifier: this.IDENTIFIER, error },
         );
       }
+      this.chainListLoadFailed = true;
     }
-    return true;
+  }
+
+  /**
+   * Loads the chain list again if the last attempt failed and the last
+   * attempt is older than CHAINLIST_RETRY_INTERVAL_MS. Without this, an
+   * instance that started during a short explorer outage submits nothing to
+   * this explorer for its whole life.
+   */
+  private async reloadChainInformationIfDue(): Promise<void> {
+    if (!this.chainListLoadFailed) return;
+    if (!this.chainListLoad) {
+      if (
+        Date.now() - this.lastChainListAttempt <
+        CHAINLIST_RETRY_INTERVAL_MS
+      ) {
+        return;
+      }
+      this.chainListLoad = this.loadChainInformation().finally(() => {
+        this.chainListLoad = undefined;
+      });
+    }
+    await this.chainListLoad;
   }
 
   async close(): Promise<void> {
@@ -538,6 +595,8 @@ export class EtherscanVerifyApiService implements WStorageService {
       chainId: verification.chainId,
       address: verification.address,
     };
+
+    await this.reloadChainInformationIfDue();
 
     const apiBaseUrl = this.getApiBaseUrl(verification.chainId);
     if (!apiBaseUrl) {
