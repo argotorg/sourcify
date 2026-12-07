@@ -57,6 +57,8 @@ export class PreRunCompilation extends AbstractCompilation {
           this.compilationTarget,
         ) as SolidityOutputContract;
         if (contractOutput.metadata) {
+          // The compiler's text only if the given output is the compiler's
+          // output. See AbstractCompilation.metadataText.
           this._metadataText = contractOutput.metadata;
           this._metadata = JSON.parse(contractOutput.metadata.trim());
         }
