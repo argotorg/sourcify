@@ -3,7 +3,10 @@ import {
   DEFAULT_IPFS_GATEWAY,
   FETCH_MISSING_DEADLINE_MS,
   SolidityMetadataContract,
+  stringifyMetadataAsSolc,
 } from '../../src/Validation/SolidityMetadataContract';
+import { SolidityCompilation } from '../../src/Compilation/SolidityCompilation';
+import { solc } from '../utils';
 import { id as keccak256str } from 'ethers';
 import nock from 'nock';
 import type { ISolidityCompiler } from '../../src/Compilation/CompilationTypes';
@@ -628,6 +631,76 @@ describe('SolidityMetadataContract', () => {
       await expect(
         contract.tryToFindPerfectMetadata(runtimeBytecode),
       ).to.eventually.equal(false);
+    });
+  });
+
+  describe('stringifyMetadataAsSolc', () => {
+    const metadataWithNotice = (version: string) =>
+      ({
+        compiler: { version },
+        output: { userdoc: { notice: 'It’s café \u{1F600}' } },
+      }) as unknown as Metadata;
+
+    it('should escape non-ASCII characters for solc 0.4.24 and later', () => {
+      expect(
+        stringifyMetadataAsSolc(metadataWithNotice('0.4.24+commit.e67f0147')),
+      ).to.equal(
+        '{"compiler":{"version":"0.4.24+commit.e67f0147"},"output":{"userdoc":{"notice":"It\\u2019s caf\\u00e9 \\ud83d\\ude00"}}}',
+      );
+    });
+
+    it('should keep non-ASCII characters raw before solc 0.4.24', () => {
+      const metadata = metadataWithNotice('0.4.23+commit.124ca40d');
+      expect(stringifyMetadataAsSolc(metadata)).to.equal(
+        JSON.stringify(metadata),
+      );
+    });
+  });
+
+  describe('tryToFindPerfectMetadata with non-ASCII NatSpec', () => {
+    it('should find the metadata when the source line endings differ', async () => {
+      const sourcePath = 'Cafe.sol';
+      const lfSource = [
+        '// SPDX-License-Identifier: MIT',
+        'pragma solidity ^0.8.0;',
+        '/// @notice It’s café time',
+        'contract Cafe {',
+        '  function f() external pure returns (uint256) { return 1; }',
+        '}',
+        '',
+      ].join('\n');
+      const crlfSource = lfSource.replace(/\n/g, '\r\n');
+
+      const compile = async (content: string) => {
+        const compilation = new SolidityCompilation(
+          solc,
+          '0.8.4+commit.c7e474f2',
+          {
+            language: 'Solidity',
+            sources: { [sourcePath]: { content } },
+            settings: {
+              optimizer: { enabled: false, runs: 200 },
+              outputSelection: {},
+            },
+          },
+          { name: 'Cafe', path: sourcePath },
+        );
+        await compilation.compile();
+        return compilation;
+      };
+
+      // The deployed contract was compiled from the CRLF source. The user
+      // submits the LF source with the metadata of the LF compilation.
+      const deployed = await compile(crlfSource);
+      const submitted = await compile(lfSource);
+
+      const contract = new SolidityMetadataContract(submitted.metadata!, [
+        { path: sourcePath, content: lfSource },
+      ]);
+      await expect(
+        contract.tryToFindPerfectMetadata(deployed.runtimeBytecode),
+      ).to.eventually.equal(true);
+      expect(contract.foundSources[sourcePath]).to.equal(crlfSource);
     });
   });
 

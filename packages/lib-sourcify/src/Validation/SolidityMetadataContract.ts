@@ -36,6 +36,31 @@ import {
 import { logDebug, logWarn } from '../logger';
 import { convertLibrariesToStdJsonFormat } from '../utils/utils';
 
+/**
+ * Serializes the metadata as solc does, so that the hash of the text can be
+ * compared with the metadata hash in the bytecode. The keys of the object
+ * must already be in solc's order (see reorderAlphabetically).
+ *
+ * solc 0.4.24 and later write non-ASCII characters as \uXXXX escapes with
+ * lowercase hex, one escape per UTF-16 code unit. Earlier versions write the
+ * raw characters, as JSON.stringify does.
+ */
+export function stringifyMetadataAsSolc(metadata: Metadata): string {
+  const text = JSON.stringify(metadata);
+  const version = semver.coerce(metadata.compiler?.version);
+  if (
+    isSolarVersion(metadata.compiler?.version ?? '') ||
+    !version ||
+    semver.lt(version, '0.4.24')
+  ) {
+    return text;
+  }
+  return text.replace(
+    /[\u0080-\uffff]/g,
+    (char) => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'),
+  );
+}
+
 export const DEFAULT_IPFS_GATEWAY = 'https://ipfs.filebase.io/ipfs/';
 // A CID has no path separator, query or fragment.
 const IPFS_CID_REGEX = /^[A-Za-z0-9]{1,128}$/;
@@ -483,8 +508,9 @@ export class SolidityMetadataContract {
         {},
       );
 
+      const metadataText = stringifyMetadataAsSolc(metadata);
       if (decodedAuxdata?.ipfs) {
-        const compiledMetadataIpfsCID = ipfsHash(JSON.stringify(metadata));
+        const compiledMetadataIpfsCID = ipfsHash(metadataText);
         if (decodedAuxdata?.ipfs === compiledMetadataIpfsCID) {
           this.metadata = metadata;
           this.foundSources = sources.reduce((acc, source) => {
@@ -495,7 +521,7 @@ export class SolidityMetadataContract {
         }
       }
       if (decodedAuxdata?.bzzr1) {
-        const compiledMetadataBzzr1 = swarmBzzr1Hash(JSON.stringify(metadata));
+        const compiledMetadataBzzr1 = swarmBzzr1Hash(metadataText);
         if (decodedAuxdata?.bzzr1 === compiledMetadataBzzr1) {
           this.metadata = metadata;
           this.foundSources = sources.reduce((acc, source) => {
@@ -506,7 +532,7 @@ export class SolidityMetadataContract {
         }
       }
       if (decodedAuxdata?.bzzr0) {
-        const compiledMetadataBzzr0 = swarmBzzr0Hash(JSON.stringify(metadata));
+        const compiledMetadataBzzr0 = swarmBzzr0Hash(metadataText);
         if (decodedAuxdata?.bzzr0 === compiledMetadataBzzr0) {
           this.metadata = metadata;
           this.foundSources = sources.reduce((acc, source) => {
