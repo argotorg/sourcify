@@ -1,7 +1,7 @@
 .idea
 .DS_Store
 db/
-node_modules/
+node_modules
 mockRepository*
 test-s3/
 server.log
