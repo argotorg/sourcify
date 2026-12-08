@@ -31,8 +31,8 @@ const MAX_ERROR_RESPONSE_BODY_LENGTH = 500;
 // Time limit of one chain list request. The server waits for these requests
 // at startup, so a slow explorer must not block it.
 const CHAINLIST_REQUEST_TIMEOUT_MS = 5000;
-// If the chain list could not be loaded at startup, the service tries again
-// at the next submission, but at most once in this interval.
+// If the chain list could not be loaded at startup, a background timer tries
+// again in this interval until a load succeeds.
 const CHAINLIST_RETRY_INTERVAL_MS = 5 * 60 * 1000;
 const ROUTESCAN_CHAINLIST_ENDPOINTS = [
   {
@@ -51,6 +51,10 @@ const ROUTESCAN_EXPLORER_URL_TEMPLATE =
   "https://routescan.io/address/${ADDRESS}";
 
 type ChainApiUrls = Record<string, string>;
+
+// The logger does not print Error.cause, so the reason goes in the message
+const describeError = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 interface EtherscanChainApiResult {
   result?: {
@@ -75,22 +79,13 @@ const fetchEtherscanInformation = async (): Promise<VerifierInformation> => {
       signal: AbortSignal.timeout(CHAINLIST_REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
-    logger.error("Failed to fetch Etherscan chain list", {
-      endpoint: targetEndpoint,
-      error,
-    });
     throw new Error(
-      `Failed to fetch Etherscan chain list from ${targetEndpoint}`,
+      `Failed to fetch Etherscan chain list from ${targetEndpoint}: ${describeError(error)}`,
     );
   }
 
   if (!response.ok) {
     const body = await response.text();
-    logger.error("Etherscan chain list returned non-OK response", {
-      endpoint: targetEndpoint,
-      status: response.status,
-      body,
-    });
     throw new Error(
       `Failed to load Etherscan chain list (${response.status}): ${body}`,
     );
@@ -159,19 +154,12 @@ const fetchBlockscoutInformation = async (): Promise<VerifierInformation> => {
       signal: AbortSignal.timeout(CHAINLIST_REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
-    logger.error("Failed to fetch Blockscout chain list", {
-      endpoint,
-      error,
-    });
-    throw new Error(`Failed to fetch Blockscout chain list from ${endpoint}`);
+    throw new Error(
+      `Failed to fetch Blockscout chain list from ${endpoint}: ${describeError(error)}`,
+    );
   }
   if (!response.ok) {
     const body = await response.text();
-    logger.error("Blockscout chain list returned non-OK response", {
-      endpoint,
-      status: response.status,
-      body,
-    });
     throw new Error(
       `Failed to load Blockscout chain list (${response.status}): ${body}`,
     );
@@ -235,24 +223,13 @@ const fetchRoutescanInformation = async (): Promise<VerifierInformation> => {
         signal: AbortSignal.timeout(CHAINLIST_REQUEST_TIMEOUT_MS),
       });
     } catch (error) {
-      logger.error("Failed to fetch Routescan chain list", {
-        workspace,
-        endpoint,
-        error,
-      });
       throw new Error(
-        `Failed to fetch Routescan chain list for ${workspace} from ${endpoint}`,
+        `Failed to fetch Routescan chain list for ${workspace} from ${endpoint}: ${describeError(error)}`,
       );
     }
 
     if (!response.ok) {
       const body = await response.text();
-      logger.error("Routescan chain list returned non-OK response", {
-        workspace,
-        endpoint,
-        status: response.status,
-        body,
-      });
       throw new Error(
         `Failed to load Routescan chain list for ${workspace} (${response.status}): ${body}`,
       );
@@ -271,6 +248,12 @@ const fetchRoutescanInformation = async (): Promise<VerifierInformation> => {
 
       const { chainId, evmChainId, publicApi } = entry;
 
+      // Items without the flag are kept. The chain config generator in
+      // sourcifyeth/sourcify-chains skips them (publicApi !== true), and the
+      // difference is deliberate. If Routescan renames or removes the field,
+      // the generator run fails and a person looks at it. The server has no
+      // such step: skipping every chain here would stop all Routescan
+      // submissions. Keeping them only brings back the rejected submissions.
       if (publicApi === false) continue;
 
       if (
@@ -296,6 +279,9 @@ const fetchRoutescanInformation = async (): Promise<VerifierInformation> => {
         url.search = "";
         url.hash = "";
 
+        // The mainnet list is read first and takes precedence, as in the
+        // chain config generator
+        if (apiUrls[String(evmChainId)]) continue;
         apiUrls[String(evmChainId)] = url.toString();
         explorerUrls[String(evmChainId)] =
           `${ROUTESCAN_EXPLORER_URL_TEMPLATE}?chainid=${String(chainId)}`;
@@ -460,10 +446,10 @@ export class EtherscanVerifyApiService implements WStorageService {
 
   private readonly options: Required<EtherscanVerifyApiServiceOptions>;
   private readonly abortController: AbortController;
-  // Set when init() could not load the chain list from the explorer
+  // True while the last chain list load failed
   private chainListLoadFailed = false;
-  private lastChainListAttempt = 0;
-  private chainListLoad?: Promise<void>;
+  // Runs while the chain list could not be loaded (see init)
+  private chainListRetryTimer?: NodeJS.Timeout;
 
   constructor(
     identifier: EtherscanVerifyApiIdentifiers,
@@ -487,8 +473,35 @@ export class EtherscanVerifyApiService implements WStorageService {
       Object.keys(this.options.chainInformation).length === 0
     ) {
       await this.loadChainInformation();
+      if (this.chainListLoadFailed) this.startChainListRetry();
     }
     return true;
+  }
+
+  /**
+   * Without this, an instance that started during a short explorer outage
+   * submits nothing to this explorer for its whole life. The timer runs in
+   * the background, so submissions and lookups never wait for a load.
+   */
+  private startChainListRetry(): void {
+    let loading = false;
+    this.chainListRetryTimer = setInterval(async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        await this.loadChainInformation();
+      } finally {
+        loading = false;
+      }
+      if (!this.chainListLoadFailed) this.stopChainListRetry();
+    }, CHAINLIST_RETRY_INTERVAL_MS);
+    // The timer alone must not keep the process alive
+    this.chainListRetryTimer.unref();
+  }
+
+  private stopChainListRetry(): void {
+    clearInterval(this.chainListRetryTimer);
+    this.chainListRetryTimer = undefined;
   }
 
   private async loadChainInformation(): Promise<void> {
@@ -511,8 +524,7 @@ export class EtherscanVerifyApiService implements WStorageService {
     // The explorers are optional targets. A chain list that cannot be
     // loaded must not stop the server (#3081). Without its list, the
     // service submits nothing to this explorer until a later attempt
-    // succeeds (see reloadChainInformationIfDue).
-    this.lastChainListAttempt = Date.now();
+    // succeeds (see startChainListRetry).
     try {
       const { apiUrls, explorerUrls } = await fetchChainInformation();
       this.options.chainInformation.apiUrls = apiUrls;
@@ -541,29 +553,8 @@ export class EtherscanVerifyApiService implements WStorageService {
     }
   }
 
-  /**
-   * Loads the chain list again if the last attempt failed and the last
-   * attempt is older than CHAINLIST_RETRY_INTERVAL_MS. Without this, an
-   * instance that started during a short explorer outage submits nothing to
-   * this explorer for its whole life.
-   */
-  private async reloadChainInformationIfDue(): Promise<void> {
-    if (!this.chainListLoadFailed) return;
-    if (!this.chainListLoad) {
-      if (
-        Date.now() - this.lastChainListAttempt <
-        CHAINLIST_RETRY_INTERVAL_MS
-      ) {
-        return;
-      }
-      this.chainListLoad = this.loadChainInformation().finally(() => {
-        this.chainListLoad = undefined;
-      });
-    }
-    await this.chainListLoad;
-  }
-
   async close(): Promise<void> {
+    this.stopChainListRetry();
     this.abortController.abort();
   }
 
@@ -595,8 +586,6 @@ export class EtherscanVerifyApiService implements WStorageService {
       chainId: verification.chainId,
       address: verification.address,
     };
-
-    await this.reloadChainInformationIfDue();
 
     const apiBaseUrl = this.getApiBaseUrl(verification.chainId);
     if (!apiBaseUrl) {

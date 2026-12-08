@@ -11,6 +11,7 @@ import { MockVerificationExport } from "../../helpers/mocks";
 import type { SourcifyDatabaseService } from "../../../src/server/services/storageServices/SourcifyDatabaseService";
 import type { Database } from "../../../src/server/services/utils/Database";
 import type { VyperSettings } from "@ethereum-sourcify/compilers-types";
+import logger from "../../../src/common/logger";
 
 use(chaiAsPromised);
 
@@ -646,15 +647,39 @@ describe("EtherscanVerifyApiService", function () {
       "https://api.routescan.io/v2/network/testnet/evm/all/blockchains";
     const chainId = MockVerificationExport.chainId;
 
+    // Closed after each test, so that no retry timer outlives its test
+    let createdServices: EtherscanVerifyApiService[] = [];
+    afterEach(async () => {
+      await Promise.all(createdServices.map((service) => service.close()));
+      createdServices = [];
+    });
+
     // A service without chain information in its options, as on the
     // deployed servers: init() must load the chain list of the explorer.
     const createServiceWithoutChainList = (
       identifier: EtherscanVerifyApiIdentifiers,
       upsertStub: sinon.SinonStub = sandbox.stub().resolves(),
-    ): EtherscanVerifyApiService =>
-      new EtherscanVerifyApiService(identifier, {
+    ): EtherscanVerifyApiService => {
+      const service = new EtherscanVerifyApiService(identifier, {
         database: { upsertExternalVerification: upsertStub },
       } as unknown as SourcifyDatabaseService);
+      createdServices.push(service);
+      return service;
+    };
+
+    const RETRY_INTERVAL_MS = 5 * 60 * 1000;
+    const useFakeTimers = () =>
+      sandbox.useFakeTimers({
+        now: Date.now(),
+        toFake: ["Date", "setInterval", "clearInterval"],
+      });
+    const serveChainLists = () =>
+      fetchStub.callsFake(async (url) =>
+        chainLists[url]
+          ? jsonResponse(chainLists[url])
+          : mockFetchResponse({ status: "1", message: "OK", result: "guid" }),
+      );
+    const fetchedUrls = () => fetchStub.getCalls().map((call) => call.args[0]);
 
     const jsonResponse = (body: unknown): Response =>
       new Response(JSON.stringify(body), {
@@ -819,11 +844,8 @@ describe("EtherscanVerifyApiService", function () {
     // On 2026-12-04 two production instances started while the Routescan
     // mainnet list did not answer in 5 s. They submitted nothing to Routescan
     // until they stopped, days later.
-    it("loads the chain list again at a submission 5 minutes after a failed load", async () => {
-      const clock = sandbox.useFakeTimers({
-        now: Date.now(),
-        toFake: ["Date"],
-      });
+    it("loads the chain list again in the background 5 minutes after a failed load", async () => {
+      const clock = useFakeTimers();
       const upsertStub = sandbox.stub().resolves();
       const service = createServiceWithoutChainList(
         WStorageIdentifiers.RoutescanVerify,
@@ -834,64 +856,129 @@ describe("EtherscanVerifyApiService", function () {
       expect(service.getApiUrl("checkverifystatus", chainId)).to.equal(
         undefined,
       );
-
-      const jobData = {
-        verificationId: "verification-job-id",
-        finishTime: new Date(),
-      };
       fetchStub.reset();
-      fetchStub.callsFake(async (url) =>
-        chainLists[url]
-          ? jsonResponse(chainLists[url])
-          : mockFetchResponse({ status: "1", message: "OK", result: "guid" }),
-      );
+      serveChainLists();
 
       // Too early: no new attempt
-      clock.tick(4 * 60 * 1000);
-      await service.storeVerification(
-        structuredClone(MockVerificationExport),
-        jobData,
-      );
+      await clock.tickAsync(RETRY_INTERVAL_MS - 1000);
       sinon.assert.notCalled(fetchStub);
 
-      // Due: the list loads, and the submission goes out
-      clock.tick(60 * 1000);
-      await service.storeVerification(
-        structuredClone(MockVerificationExport),
-        jobData,
-      );
-      expect(fetchStub.getCalls().map((call) => call.args[0])).to.deep.equal([
+      // Due: the list loads without a submission
+      await clock.tickAsync(1000);
+      expect(fetchedUrls()).to.deep.equal([
         ROUTESCAN_MAINNET_LIST,
         ROUTESCAN_TESTNET_LIST,
-        `https://api.routescan.io/v2/network/mainnet/evm/${chainId}/etherscan/api?module=contract&action=verifysourcecode&chainid=${chainId}`,
       ]);
-      sinon.assert.calledOnce(upsertStub);
-    });
+      expect(service.getApiUrl("checkverifystatus", chainId)).to.be.a("string");
 
-    it("does not load a chain list again after a successful load", async () => {
-      const clock = sandbox.useFakeTimers({
-        now: Date.now(),
-        toFake: ["Date"],
-      });
-      const service = createServiceWithoutChainList(
-        WStorageIdentifiers.RoutescanVerify,
-      );
-      fetchStub.callsFake(async (url) =>
-        chainLists[url]
-          ? jsonResponse(chainLists[url])
-          : mockFetchResponse({ status: "1", message: "OK", result: "guid" }),
-      );
-      await service.init();
+      // The next submission goes out at once
       fetchStub.resetHistory();
-
-      clock.tick(60 * 60 * 1000);
       await service.storeVerification(structuredClone(MockVerificationExport), {
         verificationId: "verification-job-id",
         finishTime: new Date(),
       });
+      expect(fetchedUrls()).to.deep.equal([
+        `https://api.routescan.io/v2/network/mainnet/evm/${chainId}/etherscan/api?module=contract&action=verifysourcecode&chainid=${chainId}`,
+      ]);
+      sinon.assert.calledOnce(upsertStub);
 
-      expect(fetchStub.getCalls().map((call) => call.args[0])).to.not.include(
+      // The timer stops after the successful load
+      fetchStub.resetHistory();
+      await clock.tickAsync(3 * RETRY_INTERVAL_MS);
+      sinon.assert.notCalled(fetchStub);
+    });
+
+    it("tries again after a failed retry, with a warning and not an error", async () => {
+      const clock = useFakeTimers();
+      // Cast: the logger methods have overloads that sinon cannot type
+      const errorStub = sandbox.stub(
+        logger,
+        "error",
+      ) as unknown as sinon.SinonStub;
+      const warnStub = sandbox.stub(
+        logger,
+        "warn",
+      ) as unknown as sinon.SinonStub;
+      const service = createServiceWithoutChainList(
+        WStorageIdentifiers.RoutescanVerify,
+      );
+      fetchStub.rejects(new Error("The operation was aborted due to timeout"));
+      await service.init();
+
+      // The startup error keeps the cause, and it is the only error log
+      sinon.assert.calledOnce(errorStub);
+      expect(errorStub.firstCall.args[0]).to.match(
+        /^Failed to load the explorer chain list/,
+      );
+      expect(errorStub.firstCall.args[1].error.message).to.include(
+        "The operation was aborted due to timeout",
+      );
+
+      // The first retry fails again
+      await clock.tickAsync(RETRY_INTERVAL_MS);
+      sinon.assert.calledOnce(errorStub);
+      sinon.assert.calledWithMatch(
+        warnStub,
+        "Failed again to load the explorer chain list",
+      );
+      expect(service.getApiUrl("checkverifystatus", chainId)).to.equal(
+        undefined,
+      );
+
+      // The second retry succeeds
+      fetchStub.reset();
+      serveChainLists();
+      await clock.tickAsync(RETRY_INTERVAL_MS);
+      expect(fetchedUrls()).to.deep.equal([
         ROUTESCAN_MAINNET_LIST,
+        ROUTESCAN_TESTNET_LIST,
+      ]);
+      expect(service.getApiUrl("checkverifystatus", chainId)).to.be.a("string");
+    });
+
+    it("does not load the chain list again after a successful load", async () => {
+      const clock = useFakeTimers();
+      const service = createServiceWithoutChainList(
+        WStorageIdentifiers.RoutescanVerify,
+      );
+      serveChainLists();
+      await service.init();
+      fetchStub.resetHistory();
+
+      await clock.tickAsync(3 * RETRY_INTERVAL_MS);
+
+      sinon.assert.notCalled(fetchStub);
+    });
+
+    it("stops the retry when the service closes", async () => {
+      const clock = useFakeTimers();
+      const service = createServiceWithoutChainList(
+        WStorageIdentifiers.RoutescanVerify,
+      );
+      fetchStub.rejects(new Error("network error"));
+      await service.init();
+      fetchStub.resetHistory();
+
+      await service.close();
+      await clock.tickAsync(3 * RETRY_INTERVAL_MS);
+
+      sinon.assert.notCalled(fetchStub);
+    });
+
+    it("takes the mainnet entry of a chain that is in both Routescan lists", async () => {
+      const service = createServiceWithoutChainList(
+        WStorageIdentifiers.RoutescanVerify,
+      );
+      fetchStub.callsFake(async () =>
+        jsonResponse({
+          items: [{ chainId: String(chainId), evmChainId: String(chainId) }],
+        }),
+      );
+
+      await service.init();
+
+      expect(service.getApiUrl("checkverifystatus", chainId)).to.include(
+        "/network/mainnet/",
       );
     });
 
@@ -908,6 +995,8 @@ describe("EtherscanVerifyApiService", function () {
                 items: [
                   { chainId: "1", evmChainId: "1", publicApi: true },
                   { chainId: "8453", evmChainId: "8453", publicApi: false },
+                  // Without the field: kept (see fetchRoutescanInformation)
+                  { chainId: "10", evmChainId: "10" },
                 ],
               }
             : { items: [] },
@@ -919,6 +1008,7 @@ describe("EtherscanVerifyApiService", function () {
       expect(service.getApiUrl("checkverifystatus", 1)).to.be.a("string");
       expect(service.getApiUrl("checkverifystatus", 8453)).to.equal(undefined);
       expect(service.getExplorerUrl(8453)).to.equal(undefined);
+      expect(service.getApiUrl("checkverifystatus", 10)).to.be.a("string");
     });
   });
 });
