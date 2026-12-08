@@ -47,7 +47,7 @@
   "dependencies": {
     "@ethereum-sourcify/compilers-types": "^1.4.1",
     "semver": "7.8.6",
-    "solc": "0.8.38"
+    "solc": "0.8.39"
   },
   "devDependencies": {
     "@types/chai": "4.3.20",
@@ -57,7 +57,7 @@
     "c8": "11.0.0",
     "chai": "4.5.0",
     "mocha": "10.8.2",
-    "npm-run-all2": "9.0.4"
+    "npm-run-all2": "9.1.0"
   },
   "files": [
     "build/main",

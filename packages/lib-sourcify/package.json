@@ -61,7 +61,7 @@
     "gh-pages": "6.3.0",
     "mocha": "10.8.2",
     "nock": "14.0.17",
-    "npm-run-all2": "9.0.4",
+    "npm-run-all2": "9.1.0",
     "open-cli": "9.0.0",
     "sinon": "21.1.2",
     "sinon-chai": "3.7.0"
