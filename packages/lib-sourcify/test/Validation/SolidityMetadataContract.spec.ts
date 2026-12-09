@@ -634,6 +634,7 @@ describe('SolidityMetadataContract', () => {
 
     describe('with real compilations', () => {
       const VERSIONS = {
+        '0.4.26': '0.4.26+commit.4563c3fc',
         '0.5.17': '0.5.17+commit.d19bba13',
         '0.8.4': '0.8.4+commit.c7e474f2',
         '0.8.26': '0.8.26+commit.8a97fa7a',
@@ -735,7 +736,7 @@ describe('SolidityMetadataContract', () => {
       const cafe = {
         'Cafe.sol': [
           '// SPDX-License-Identifier: MIT',
-          'pragma solidity >=0.5.0;',
+          'pragma solidity >=0.4.0;',
           '/// @notice It’s café time \u{1F600}',
           'contract Cafe {',
           '  /// @notice It’s café time',
@@ -770,6 +771,23 @@ describe('SolidityMetadataContract', () => {
 
       it('should find the variation with non-ASCII NatSpec (0.5.17, bzzr1)', async () => {
         await expectCrlfVariationFound(VERSIONS['0.5.17'], cafe, cafeTarget);
+      });
+
+      it('should find the variation with non-ASCII NatSpec (0.4.26, bzzr0)', async () => {
+        await expectCrlfVariationFound(VERSIONS['0.4.26'], cafe, cafeTarget);
+      });
+
+      it('should find the variation with a source larger than 4096 bytes (0.4.26, bzzr0)', async () => {
+        await expectCrlfVariationFound(
+          VERSIONS['0.4.26'],
+          {
+            'Big.sol':
+              'pragma solidity >=0.4.0;\n// ' +
+              'x'.repeat(5000) +
+              '\ncontract Big {\n  function f() external pure returns (uint256) { return 1; }\n}\n',
+          },
+          { name: 'Big', path: 'Big.sol' },
+        );
       });
 
       it('should find the variation with DEL in the NatSpec (0.8.26)', async () => {

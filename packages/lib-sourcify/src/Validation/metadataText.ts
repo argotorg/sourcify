@@ -4,7 +4,7 @@ import { isSolarVersion } from '@ethereum-sourcify/compilers-types';
 import type { MetadataSourceMap } from '@ethereum-sourcify/compilers-types';
 import type { PathContent } from './ValidationTypes';
 import { ipfsHash } from './hashFunctions/ipfsHash';
-import { swarmBzzr1Hash } from './hashFunctions/swarmHash';
+import { swarmBzzr0Hash, swarmBzzr1Hash } from './hashFunctions/swarmHash';
 
 /**
  * Escapes characters in a JSON text as solc does in the metadata.
@@ -49,8 +49,8 @@ export function toCompilerJsonString(
 
 /**
  * Makes the metadata text for a variation of the sources. It replaces only the
- * values that depend on a source's content (keccak256, the dweb:/ipfs/ and
- * bzz-raw:// URLs, and the literal content) and keeps every other byte of the
+ * values that depend on a source's content (keccak256, the dweb:/ipfs/,
+ * bzz-raw:// and bzzr:// URLs, and the literal content) and keeps every other byte of the
  * given text. So the escapes and the key order stay as the compiler wrote them.
  *
  * @param metadataText the metadata text, ideally the compiler's own text
@@ -58,7 +58,7 @@ export function toCompilerJsonString(
  * @param variedSources the new content of each source
  * @param toJsonString writes a string as it is written in `metadataText`
  * @returns the new text, or undefined if a value to replace is not in the
- * text or a URL has an unknown format
+ * text or a URL has an unknown form
  */
 export function replaceSourceValuesInMetadataText(
   metadataText: string,
@@ -97,8 +97,10 @@ export function replaceSourceValuesInMetadataText(
         // solc always uses the bzzr1 hash for the bzz-raw URL
         // https://github.com/argotorg/solidity/blob/eb2f874eac0aa871236bf5ff04b7937c49809c33/libsolidity/interface/CompilerStack.cpp#L1549
         newUrl = `bzz-raw://${swarmBzzr1Hash(content)}`;
+      } else if (url.startsWith('bzzr://')) {
+        // solc <= 0.5.10 writes the bzzr0 hash, without 0x
+        newUrl = `bzzr://${swarmBzzr0Hash(content).slice(2)}`;
       } else {
-        // e.g. bzzr:// of solc 0.4.x, which we cannot compute
         return undefined;
       }
       if (!add(`"${url}"`, `"${newUrl}"`)) {
