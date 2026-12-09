@@ -126,7 +126,7 @@ describe("Monitor", function () {
     it("should return string RPC unchanged", () => {
       const rpc = "https://example.com/rpc";
       const result = authenticateRpcs({ chainId: 1, rpc: [rpc], name: "Test" });
-      expect(result).to.deep.equal([{ rpc }]);
+      expect(result).to.deep.equal([{ rpc, maskedUrl: rpc }]);
     });
 
     it("should replace API key in URL for ApiKey type", () => {
@@ -138,7 +138,10 @@ describe("Monitor", function () {
       };
       const result = authenticateRpcs({ chainId: 1, rpc: [rpc], name: "Test" });
       expect(result).to.deep.equal([
-        { rpc: "https://example.com/rpc/testkey123" },
+        {
+          rpc: "https://example.com/rpc/testkey123",
+          maskedUrl: "https://example.com/rpc/***",
+        },
       ]);
     });
 
@@ -153,7 +156,10 @@ describe("Monitor", function () {
       };
       const result = authenticateRpcs({ chainId: 1, rpc: [rpc], name: "Test" });
       expect(result).to.deep.equal([
-        { rpc: "https://test-subdomain.example.com/rpc/testkey123" },
+        {
+          rpc: "https://test-subdomain.example.com/rpc/testkey123",
+          maskedUrl: "https://***.example.com/rpc/***",
+        },
       ]);
     });
 
@@ -180,6 +186,7 @@ describe("Monitor", function () {
 
       const fetchRequest = result[0].rpc as FetchRequestRPC;
       expect(fetchRequest.url).to.equal("https://rpc.ethpandaops.io/test");
+      expect(result[0].maskedUrl).to.equal("https://rpc.ethpandaops.io/test");
       expect(fetchRequest.headers).to.be.an("array");
       expect(fetchRequest.headers).to.have.lengthOf(2);
       expect(fetchRequest.headers).to.deep.include({
@@ -379,5 +386,65 @@ describe("Monitor", function () {
 
     expect(similarityScope.isDone()).to.be.true;
   });
-  // Add more test cases as needed
+  describe("start", () => {
+    it("should retry a failed start and then poll blocks", async () => {
+      monitor = new Monitor([localChain], {
+        chainConfigs: { [localChain.chainId]: { startRetryInterval: 50 } },
+      });
+      const chainMonitor = monitor["chainMonitors"][0];
+      const getBlockNumberStub = sandbox
+        .stub(chainMonitor.sourcifyChain, "getBlockNumber")
+        .onFirstCall()
+        .rejects(new Error("All RPCs failed or are blocked"))
+        .onSecondCall()
+        .resolves(42);
+      const pollBlocksStub = sandbox.stub(chainMonitor as any, "pollBlocks");
+
+      await chainMonitor.start();
+      expect(chainMonitor["running"]).to.be.false;
+      expect(pollBlocksStub.called).to.be.false;
+
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(getBlockNumberStub.callCount).to.equal(2);
+      expect(chainMonitor["running"]).to.be.true;
+      expect(pollBlocksStub.calledOnceWith(42)).to.be.true;
+    });
+
+    it("should not retry the start after stop", async () => {
+      monitor = new Monitor([localChain], {
+        chainConfigs: { [localChain.chainId]: { startRetryInterval: 50 } },
+      });
+      const chainMonitor = monitor["chainMonitors"][0];
+      const getBlockNumberStub = sandbox
+        .stub(chainMonitor.sourcifyChain, "getBlockNumber")
+        .rejects(new Error("All RPCs failed or are blocked"));
+
+      await chainMonitor.start();
+      chainMonitor.stop();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(getBlockNumberStub.callCount).to.equal(1);
+    });
+  });
+
+  describe("factory traces", () => {
+    const fakeBlock = (transactions: string[]) =>
+      ({ number: 1, transactions, prefetchedTransactions: [] }) as any;
+
+    it("should not fetch traces for a block without transactions", async () => {
+      monitor = new Monitor([localChain]);
+      const chainMonitor = monitor["chainMonitors"][0];
+      chainMonitor["monitorFactories"] = true;
+      (chainMonitor.sourcifyChain as any).traceSupport = true;
+      const checkFactoriesStub = sandbox.stub(
+        chainMonitor as any,
+        "checkFactoryCreatedAddresses",
+      );
+
+      await chainMonitor["processBlockListener"](fakeBlock([]));
+      expect(checkFactoriesStub.called).to.be.false;
+
+      await chainMonitor["processBlockListener"](fakeBlock(["0x01"]));
+      expect(checkFactoriesStub.calledOnce).to.be.true;
+    });
+  });
 });

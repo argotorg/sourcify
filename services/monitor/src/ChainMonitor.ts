@@ -45,6 +45,8 @@ export default class ChainMonitor extends EventEmitter {
   private traceInterval: number;
   private traceNumberOfTries: number;
   private traceDelay: number;
+  private startRetryInterval: number;
+  private startRetryTimeout: NodeJS.Timeout | null = null;
   private monitorFactories: boolean;
   // Insertion-ordered, so the first entry is the oldest
   private recentContracts = new Set<string>();
@@ -83,6 +85,7 @@ export default class ChainMonitor extends EventEmitter {
     this.traceInterval = chainConfig.traceInterval;
     this.traceNumberOfTries = chainConfig.traceNumberOfTries;
     this.traceDelay = chainConfig.traceDelay;
+    this.startRetryInterval = chainConfig.startRetryInterval;
     this.chainLogger.info(
       "Created ChainMonitor",
       Object.fromEntries(
@@ -93,32 +96,44 @@ export default class ChainMonitor extends EventEmitter {
 
   start = async (): Promise<void> => {
     this.chainLogger.info("Starting ChainMonitor");
+    if (this.running) {
+      this.chainLogger.warn("ChainMonitor already running");
+      return;
+    }
+    this.running = true;
     try {
-      if (this.running) {
-        this.chainLogger.warn("ChainMonitor already running");
-        return;
-      }
-      this.running = true;
       if (this.startBlock === undefined) {
         this.chainLogger.info(
           "No start block provided. Starting from last block",
         );
         this.startBlock = await this.sourcifyChain.getBlockNumber();
       }
-
-      this.chainLogger.info("Starting polling", { block: this.startBlock });
-
-      // Start polling
-      this.pollBlocks(this.startBlock);
-
-      // Listen to new blocks
-      this.on(NEW_BLOCK_EVENT, this.processBlockListener);
-
-      // Start logging block pause periodically
-      this.startBlockPauseLogging();
     } catch (error: any) {
-      this.chainLogger.error("Error starting ChainMonitor", { error });
+      // stop() was called while the block number was fetched
+      if (!this.running) return;
+      this.running = false;
+      // Without a retry, the chain stays unmonitored until the process restarts
+      this.chainLogger.error("Error starting ChainMonitor", {
+        error,
+        retryInMs: this.startRetryInterval,
+      });
+      this.startRetryTimeout = setTimeout(() => {
+        this.startRetryTimeout = null;
+        void this.start();
+      }, this.startRetryInterval);
+      return;
     }
+
+    this.chainLogger.info("Starting polling", { block: this.startBlock });
+
+    // Start polling
+    this.pollBlocks(this.startBlock);
+
+    // Listen to new blocks
+    this.on(NEW_BLOCK_EVENT, this.processBlockListener);
+
+    // Start logging block pause periodically
+    this.startBlockPauseLogging();
   };
 
   /**
@@ -127,6 +142,10 @@ export default class ChainMonitor extends EventEmitter {
   stop = (): void => {
     this.chainLogger.info("Stopping ChainMonitor", { ...this });
     this.running = false;
+    if (this.startRetryTimeout) {
+      clearTimeout(this.startRetryTimeout);
+      this.startRetryTimeout = null;
+    }
     this.off(NEW_BLOCK_EVENT, this.processBlockListener);
 
     // Stop logging block pause
@@ -198,7 +217,13 @@ export default class ChainMonitor extends EventEmitter {
       }
     }
 
-    if (this.monitorFactories && this.sourcifyChain.traceSupport) {
+    // A block without transactions has no factory deploys. Its traces are an empty
+    // array, which lib-sourcify treats as "not ready yet", so every try would fail.
+    if (
+      this.monitorFactories &&
+      this.sourcifyChain.traceSupport &&
+      block.transactions.length > 0
+    ) {
       // Check factory contracts with traces
       this.checkFactoryCreatedAddresses(block);
     }

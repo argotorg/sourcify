@@ -39,6 +39,7 @@ export type DefatultChainMonitorConfig = {
   traceInterval: number;
   traceNumberOfTries: number;
   traceDelay: number;
+  startRetryInterval: number; // wait before the next start attempt after a failed start
 };
 
 export type MonitorConfig = {
