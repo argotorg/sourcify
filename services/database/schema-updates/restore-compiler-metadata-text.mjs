@@ -11,10 +11,15 @@
  * rows.
  *
  * What the script does, per row:
- *   1. It reads only rows that contain non-ASCII characters (byte length
- *      differs from character length). Only those rows can be affected.
+ *   1. It reads only rows that contain a non-ASCII character (byte length
+ *      differs from character length) or a DEL character (U+007F). Only those
+ *      rows can be affected.
  *   2. It escapes every non-ASCII UTF-16 code unit as \uXXXX (lowercase hex),
  *      as solc does. Characters outside the BMP become surrogate pairs.
+ *      solc 0.8.26 and later (nlohmann::json) also escape DEL. If the text
+ *      has a DEL character and the first form does not give the hash, the
+ *      script tries the form with DEL escaped too. The hash check in step 4
+ *      decides, so the script does not need to read the compiler version.
  *   3. It decodes the CBOR auxdata at the end of the compilation's runtime
  *      bytecode and takes the IPFS hash. This is the metadata hash of the
  *      contract itself.
@@ -25,7 +30,9 @@
  * while the script ran is not overwritten. The update_reuse_created_at trigger
  * keeps created_at.
  *
- * Idempotent and resumable: a fixed row is pure ASCII and drops out of step 1.
+ * Idempotent and resumable: a fixed row is pure ASCII without DEL and drops
+ * out of step 1. Only a row from solc 0.8.25 or earlier with a raw DEL stays
+ * in step 1; it already gives its hash and is counted as alreadyMatches.
  * Use --start-after to continue after the last logged compilation id.
  *
  * Run it after deploying the server version that stores the compiler's
@@ -95,14 +102,18 @@ const parsePositiveInt = (value, fallback) => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+const DEL = "\u007f";
+
 /**
- * Escapes non-ASCII characters as solc does: \uXXXX with lowercase hex, one
- * escape per UTF-16 code unit. A JSON string cannot contain a raw character
- * below 0x20, so the text has only printable ASCII after this.
+ * Escapes characters as solc does: \uXXXX with lowercase hex, one escape per
+ * UTF-16 code unit. solc 0.4.24 to 0.8.25 (jsoncpp) escape from U+0080;
+ * solc 0.8.26 and later (nlohmann::json) escape from U+007F, so DEL too.
+ * A JSON string cannot contain a raw character below 0x20, so with
+ * escapeDel the text has only printable ASCII after this.
  */
-export function escapeNonAscii(text) {
+export function escapeAsSolc(text, { escapeDel }) {
   return text.replace(
-    /[\u0080-\uffff]/g,
+    escapeDel ? /[\u007f-\uffff]/g : /[\u0080-\uffff]/g,
     (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
   );
 }
@@ -142,8 +153,14 @@ export function checkRow(metadataText, bytecodeTail) {
   if (ipfsHash(metadataText) === fromBytecode.ipfs) {
     return { reason: "alreadyMatches" };
   }
-  const escapedText = escapeNonAscii(metadataText);
-  if (ipfsHash(escapedText) !== fromBytecode.ipfs) {
+  const forms = [escapeAsSolc(metadataText, { escapeDel: false })];
+  if (metadataText.includes(DEL)) {
+    forms.push(escapeAsSolc(metadataText, { escapeDel: true }));
+  }
+  const escapedText = forms.find(
+    (form) => ipfsHash(form) === fromBytecode.ipfs,
+  );
+  if (escapedText === undefined) {
     return { reason: "noMatchAfterEscape" };
   }
   return { escapedText };
@@ -196,7 +213,7 @@ program
 
     const counts = {
       scannedRows: 0,
-      nonAsciiRows: 0,
+      candidateRows: 0,
       fixed: 0,
       changedDuringRun: 0,
       alreadyMatches: 0,
@@ -239,7 +256,8 @@ program
          WHERE ccm.compilation_id > $1
            AND ccm.compilation_id <= $2
            AND cc.language = 'solidity'
-           AND octet_length(ccm.metadata::text) <> char_length(ccm.metadata::text)`,
+           AND (octet_length(ccm.metadata::text) <> char_length(ccm.metadata::text)
+                OR strpos(ccm.metadata::text, chr(127)) > 0)`,
         [cursor, lastId, RUNTIME_TAIL_BYTES],
       );
 
@@ -277,7 +295,7 @@ program
       }
 
       counts.scannedRows += windowRows;
-      counts.nonAsciiRows += candidates.rows.length;
+      counts.candidateRows += candidates.rows.length;
       counts.fixed += updatedRows;
       counts.changedDuringRun += ids.length - updatedRows;
       cursor = lastId;
@@ -285,7 +303,7 @@ program
       logger.info(options.dryRun ? "[dry-run] Batch checked" : "Batch done", {
         lastCompilationId: cursor,
         windowRows,
-        nonAsciiRows: candidates.rows.length,
+        candidateRows: candidates.rows.length,
         fixedInBatch: updatedRows,
         batchMs: Date.now() - batchStart,
         ...counts,
