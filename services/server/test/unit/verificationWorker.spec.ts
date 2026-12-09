@@ -169,6 +169,11 @@ describe("verificationWorker", function () {
           immutableReferences:
             chainFixture.defaultContractArtifact.immutableReferences,
           metadata: chainFixture.defaultContractMetadataObject,
+          // The fixture metadata is ASCII only, so the compiler's text is equal
+          // to its JSON.stringify form.
+          metadataText: JSON.stringify(
+            chainFixture.defaultContractMetadataObject,
+          ),
           jsonInput: {
             settings: compilerSettings,
           },

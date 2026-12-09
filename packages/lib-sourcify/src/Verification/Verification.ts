@@ -961,6 +961,7 @@ export class Verification {
         creationBytecodeCborAuxdata,
         immutableReferences: immutableReferences,
         metadata,
+        metadataText: this.compilation.metadataText,
         jsonInput: { settings },
         ...(Object.keys(additionalInput).length > 0 ? { additionalInput } : {}),
         compilationTime: this.compilation.compilationTime,
