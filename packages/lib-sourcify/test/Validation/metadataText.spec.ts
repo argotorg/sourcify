@@ -6,6 +6,7 @@ import {
   toCompilerJsonString,
 } from '../../src/Validation/metadataText';
 import { ipfsHash } from '../../src/Validation/hashFunctions/ipfsHash';
+import { swarmBzzr0Hash } from '../../src/Validation/hashFunctions/swarmHash';
 
 describe('metadataText', () => {
   describe('toCompilerJsonString', () => {
@@ -75,17 +76,36 @@ describe('metadataText', () => {
       ).to.equal(undefined);
     });
 
-    it('should return undefined for a bzzr:// URL', () => {
+    it('should replace a bzzr:// URL with the bzzr0 hash', () => {
       const bzzrSources = {
         'A.sol': {
           keccak256: keccak256str(oldContent),
-          urls: ['bzzr://1234'],
+          urls: [`bzzr://${swarmBzzr0Hash(oldContent).slice(2)}`],
         },
       } as MetadataSourceMap;
       expect(
         replaceSourceValuesInMetadataText(
-          `{"sources":{"A.sol":{"keccak256":"${keccak256str(oldContent)}","urls":["bzzr://1234"]}}}`,
+          `{"sources":{"A.sol":{"keccak256":"${keccak256str(oldContent)}","urls":["bzzr://${swarmBzzr0Hash(oldContent).slice(2)}"]}}}`,
           bzzrSources,
+          [{ path: 'A.sol', content: newContent }],
+          JSON.stringify,
+        ),
+      ).to.equal(
+        `{"sources":{"A.sol":{"keccak256":"${keccak256str(newContent)}","urls":["bzzr://${swarmBzzr0Hash(newContent).slice(2)}"]}}}`,
+      );
+    });
+
+    it('should return undefined for a URL of an unknown form', () => {
+      const otherSources = {
+        'A.sol': {
+          keccak256: keccak256str(oldContent),
+          urls: ['https://example.com/A.sol'],
+        },
+      } as MetadataSourceMap;
+      expect(
+        replaceSourceValuesInMetadataText(
+          `{"sources":{"A.sol":{"keccak256":"${keccak256str(oldContent)}","urls":["https://example.com/A.sol"]}}}`,
+          otherSources,
           [{ path: 'A.sol', content: newContent }],
           JSON.stringify,
         ),
