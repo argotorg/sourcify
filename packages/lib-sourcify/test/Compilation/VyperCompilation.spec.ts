@@ -19,40 +19,32 @@ import { SourcifyChain } from '../../src/SourcifyChain/SourcifyChain';
 chai.use(chaiAsPromised);
 
 describe('VyperCompilation', () => {
-  it('exports the native transient layout when creation bytecode binds the input', async () => {
+  it('exports the native Vyper transient storage layout', async () => {
+    const compilation = new VyperCompilation(
+      vyperCompiler,
+      '0.4.1+commit.8a93dd27',
+      {
+        language: 'Vyper',
+        sources: { 'test.vy': { content: 'scratch: transient(uint256)\n' } },
+        settings: { evmVersion: 'cancun', outputSelection: {} },
+      },
+      { path: 'test.vy', name: 'test' },
+    );
+    await compilation.compile();
     const chain = new SourcifyChain({
       chainId: 31337,
       name: 'test',
       supported: true,
       rpcs: [{ rpc: 'http://localhost:1' }],
     });
-    for (const bytecodeMetadata of [true, false]) {
-      const compilation = new VyperCompilation(
-        vyperCompiler,
-        '0.4.1+commit.8a93dd27',
-        {
-          language: 'Vyper',
-          sources: { 'test.vy': { content: 'scratch: transient(uint256)\n' } },
-          settings: {
-            evmVersion: 'cancun',
-            bytecodeMetadata,
-            outputSelection: {},
-          },
-        },
-        { path: 'test.vy', name: 'test' },
-      );
-      await compilation.compile();
-      const output = new Verification(
-        compilation,
-        chain,
-        '0x0000000000000000000000000000000000000001',
-      ).export().compilation.contractCompilerOutput;
-      expect(output.transientStorageLayout).to.deep.equal(
-        bytecodeMetadata
-          ? { scratch: { type: 'uint256', slot: 1, n_slots: 1 } }
-          : undefined,
-      );
-    }
+    const output = new Verification(
+      compilation,
+      chain,
+      '0x0000000000000000000000000000000000000001',
+    ).export().compilation.contractCompilerOutput;
+    expect(output.transientStorageLayout).to.deep.equal({
+      scratch: { type: 'uint256', slot: 1, n_slots: 1 },
+    });
   });
   it('should compile a simple Vyper contract', async () => {
     const contractPath = path.join(

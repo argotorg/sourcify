@@ -1,5 +1,5 @@
 {
-  "_comment": "Vyper 0.4.1 emits a source integrity hash and a transient-only layout on Cancun.",
+  "_comment": "Vyper 0.4.1 returns a transient storage layout on Cancun.",
   "onchain": {
     "creationBytecode": "0x61000361000f6000396100036000f35f5ffd855820852a7dcc9c7b0756d72d98fd3f1c5dd9771e0e5278101dcf9d13bad60442ecb2038000a1657679706572830004010033",
     "deployedBytecode": "0x5f5ffd"

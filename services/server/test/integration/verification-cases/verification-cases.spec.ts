@@ -311,7 +311,7 @@ describe("Specific Verification Cases", function () {
     await testVerificationCase(vyperTestConstructorArgumentsAndImmutables);
   });
 
-  it("stores and returns a source-bound Vyper transient storage layout", async () => {
+  it("stores and returns a Vyper transient storage layout", async () => {
     const testCase = (
       await import("./testdata/vyper/transient_storage_layout.json")
     ).default as unknown as VerificationTestCase;
