@@ -223,8 +223,8 @@ paths:
         - `sourceIds` – AST source IDs from the standard JSON compiler output
         - `userdoc` – user-facing NatSpec documentation
         - `devdoc` – developer NatSpec documentation
-        - `storageLayout` – contract storage layout
-        - `transientStorageLayout` – transient storage layout (Solidity >= 0.8.24 or source-bound native Vyper layouts from 0.4.1b4)
+        - `storageLayout` – contract storage layout. The shape depends on the language: Solidity returns `{storage, types}`, Vyper maps variable names to `{type, slot, n_slots}` and nests the variables of initialized modules under the module name
+        - `transientStorageLayout` – transient storage layout (Solidity >= 0.8.24, Vyper >= 0.4.1b4), in the same language-dependent shape as `storageLayout`
         - `additionalInput` – extra top-level compiler input fields (e.g. Vyper `storage_layout_overrides`)
         - `stdJsonInput` – full standard JSON compiler input
         - `stdJsonOutput` – full standard JSON compiler output
@@ -1419,11 +1419,43 @@ components:
     ContractStorageLayout:
       type: object
       nullable: true
-      description: "Solidity returns an ordered storage list and a type table. Vyper maps variable names to entries containing type, slot and n_slots. Initialized modules can contain nested entries."
+      description: |
+        Storage layout of the contract. The shape depends on the language:
+
+        - Solidity: `{storage: [...], types: {...}}`, as returned by the compiler.
+        - Vyper: maps each variable name to `{type, slot, n_slots}`. A module initialized with `initializes:` appears as a nested object keyed by the module name, so do not assume a flat object.
+
+        The example shows a Vyper 0.4.1 contract `main.vy` with `initializes: lib`.
+      example:
+        lib:
+          counter:
+            n_slots: 1
+            slot: 0
+            type: uint256
+        owner:
+          n_slots: 1
+          slot: 1
+          type: address
     ContractTransientStorageLayout:
       type: object
       nullable: true
-      description: "Vyper returns the compiler's transient namespace when present and its creation bytecode includes the source integrity hash. Entries contain type, slot and n_slots, and initialized modules may have nested entries."
+      description: |
+        Transient storage layout of the contract (Solidity >= 0.8.24, Vyper >= 0.4.1b4). The shape depends on the language:
+
+        - Solidity: `{storage: [...], types: {...}}`, as returned by the compiler.
+        - Vyper: maps each transient variable name to `{type, slot, n_slots}`. A module initialized with `initializes:` appears as a nested object keyed by the module name, so do not assume a flat object.
+
+        The example shows a Vyper 0.4.1 contract `main.vy` with `initializes: lib`.
+      example:
+        lib:
+          lock:
+            n_slots: 1
+            slot: 1
+            type: bool
+        scratch:
+          n_slots: 1
+          slot: 2
+          type: uint256
     GenericErrorResponse:
       type: object
       title: GenericErrorResponse
