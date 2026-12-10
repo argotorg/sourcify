@@ -15,6 +15,7 @@ import {
   SolidityMetadataContract,
   useAllSourcesAndReturnCompilation,
   EtherscanUtils,
+  getLibSourcifyLoggerLevel,
 } from "@ethereum-sourcify/lib-sourcify";
 import { resolve } from "path";
 import { ChainRepository } from "../../../sourcify-chain-repository";
@@ -64,7 +65,9 @@ const initWorker = () => {
   }
 
   logger.info("Verification worker lib-sourcify config", {
+    ipfsGatewayUrl: SolidityMetadataContract.getGlobalIpfsGateway().url,
     rpcTimeout: SourcifyChain.getGlobalRpcTimeout(),
+    logLevel: getLibSourcifyLoggerLevel(),
   });
 
   const sourcifyChainInstanceMap = Piscina.workerData
