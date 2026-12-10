@@ -189,9 +189,10 @@ export default class ChainMonitor extends EventEmitter {
   // It should eventually converge to the expected block interval of the chain.
   private pollBlocks = async (startBlockNumber: number, attempt: number) => {
     let currentBlockNumber = startBlockNumber;
+    // After a stop() (and maybe a new start()), the loop of the old start ends
+    const isStale = () => !this.running || attempt !== this.startAttempt;
     const pollNextBlock = async () => {
-      // After a stop() and a new start(), the loop of the old start ends here
-      if (!this.running || attempt !== this.startAttempt) {
+      if (isStale()) {
         return;
       }
       try {
@@ -203,10 +204,16 @@ export default class ChainMonitor extends EventEmitter {
           currentBlockNumber,
           true,
         );
+        // stop() was called while the block was fetched. The new loop (if any) fetches it again.
+        if (isStale()) {
+          return;
+        }
 
         if (block) {
           this.adaptBlockPause("decrease");
           currentBlockNumber++;
+          // A restart continues from the next block, not from the first start block
+          this.startBlock = currentBlockNumber;
           this.emit(NEW_BLOCK_EVENT, block);
         } else {
           this.adaptBlockPause("increase");
@@ -215,6 +222,9 @@ export default class ChainMonitor extends EventEmitter {
         // Continue polling
         setTimeout(pollNextBlock, this.blockInterval);
       } catch (error: any) {
+        if (isStale()) {
+          return;
+        }
         this.chainLogger.error("Error fetching block", {
           currentBlockNumber,
           error,

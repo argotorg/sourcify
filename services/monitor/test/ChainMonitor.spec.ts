@@ -89,6 +89,18 @@ describe("ChainMonitor", function () {
     },
   };
 
+  // Starts at block 5 with a fixed block interval of 1000 ms
+  const fixedIntervalConfig = {
+    chainConfigs: {
+      [CHAIN_ID]: {
+        startBlock: 5,
+        blockInterval: 1000,
+        blockIntervalLowerLimit: 1000,
+        blockIntervalUpperLimit: 1000,
+      },
+    },
+  };
+
   describe("start", () => {
     it("should retry a failed start with a doubling wait up to the limit, and log each failure as an error", async () => {
       const chainMonitor = createChainMonitor(retryConfig);
@@ -221,17 +233,7 @@ describe("ChainMonitor", function () {
     });
 
     it("should end the old polling loop when the monitor is stopped and started again", async () => {
-      const chainMonitor = createChainMonitor({
-        chainConfigs: {
-          // A fixed block interval of 1000 ms
-          [CHAIN_ID]: {
-            startBlock: 5,
-            blockInterval: 1000,
-            blockIntervalLowerLimit: 1000,
-            blockIntervalUpperLimit: 1000,
-          },
-        },
-      });
+      const chainMonitor = createChainMonitor(fixedIntervalConfig);
       const getBlockStub = sandbox
         .stub(chainMonitor.sourcifyChain, "getBlock")
         .resolves(null);
@@ -245,6 +247,47 @@ describe("ChainMonitor", function () {
       // One loop polls once per interval. Two loops would poll twice.
       await clock.tickAsync(1000);
       expect(getBlockStub.callCount).to.equal(3);
+    });
+    it("should drop a block that was in flight during stop() and start(), and continue from the next block", async () => {
+      const chainMonitor = createChainMonitor(fixedIntervalConfig);
+      const requested: number[] = [];
+      const emitted: number[] = [];
+      chainMonitor.on("new-block", (block) => emitted.push(block.number));
+      const oldBlock6 = deferred<any>();
+      sandbox
+        .stub(chainMonitor.sourcifyChain, "getBlock")
+        .callsFake(async (blockNumber: any) => {
+          requested.push(blockNumber);
+          // The first request for block 6 is still in flight at the restart
+          if (
+            blockNumber === 6 &&
+            requested.filter((n) => n === 6).length === 1
+          )
+            return oldBlock6.promise;
+          return {
+            number: blockNumber,
+            transactions: [],
+            prefetchedTransactions: [],
+          } as any;
+        });
+      sandbox.stub(chainMonitor as any, "processBlockListener");
+
+      await chainMonitor.start();
+      await clock.tickAsync(1000);
+      expect(requested).to.deep.equal([5, 6]);
+
+      chainMonitor.stop();
+      await chainMonitor.start();
+      oldBlock6.resolve({
+        number: 6,
+        transactions: [],
+        prefetchedTransactions: [],
+      });
+      await clock.tickAsync(0);
+
+      // The new loop asks for block 6 again. The old loop does not emit its block 6.
+      expect(requested).to.deep.equal([5, 6, 6]);
+      expect(emitted).to.deep.equal([5, 6]);
     });
   });
 
