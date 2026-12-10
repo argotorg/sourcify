@@ -41,7 +41,7 @@ router.get("/version", (_req, res) => {
 });
 
 // Authenticated route to change the logging level.
-// Authentication handled by the express-openapi-validator middleware
+// The privateAuth middleware on /private does the authentication.
 router.post("/private/change-log-level", (req, res) => {
   const { level } = req.body ?? {};
   try {

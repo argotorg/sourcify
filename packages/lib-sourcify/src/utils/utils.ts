@@ -40,7 +40,7 @@ export function convertLibrariesToMetadataFormat(
   }
 
   const metadataLibraries: NonNullable<MetadataCompilerSettings['libraries']> =
-    {};
+    Object.create(null);
 
   for (const [contractPath, libraryMap] of Object.entries(libraries)) {
     for (const [libraryName, libraryAddress] of Object.entries(libraryMap)) {
@@ -65,23 +65,23 @@ export function convertLibrariesToStdJsonFormat(
     return undefined;
   }
 
-  return Object.keys(metadataLibraries).reduce((libraries, libraryKey) => {
-    // Before Solidity v0.7.5: { "ERC20": "0x..."}
-    if (!libraryKey.includes(':')) {
-      if (!libraries['']) {
-        libraries[''] = {};
-      }
-      // try using the global method, available for pre 0.7.5 versions
-      libraries[''][libraryKey] = metadataLibraries[libraryKey];
-      return libraries;
-    }
+  // The keys come from user input.
+  // Objects without a prototype prevent prototype pollution through keys such as "__proto__".
+  const libraries: Libraries = Object.create(null);
 
+  for (const [libraryKey, address] of Object.entries(metadataLibraries)) {
+    // Before Solidity v0.7.5: { "ERC20": "0x..."}
+    // The empty path is the global method, available for pre 0.7.5 versions
     // After Solidity v0.7.5: { "ERC20.sol:ERC20": "0x..."}
-    const { contractPath, contractName } = splitFullyQualifiedName(libraryKey);
+    const { contractPath, contractName } = libraryKey.includes(':')
+      ? splitFullyQualifiedName(libraryKey)
+      : { contractPath: '', contractName: libraryKey };
+
     if (!libraries[contractPath]) {
-      libraries[contractPath] = {};
+      libraries[contractPath] = Object.create(null);
     }
-    libraries[contractPath][contractName] = metadataLibraries[libraryKey];
-    return libraries;
-  }, {} as Libraries);
+    libraries[contractPath][contractName] = address;
+  }
+
+  return libraries;
 }

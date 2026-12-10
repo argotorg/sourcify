@@ -41,7 +41,7 @@
   },
   "homepage": "https://github.com/argotorg/sourcify/tree/main/packages/compilers-types#readme",
   "devDependencies": {
-    "npm-run-all2": "9.0.4",
+    "npm-run-all2": "9.1.0",
     "typescript": "5.9.3"
   },
   "publishConfig": {

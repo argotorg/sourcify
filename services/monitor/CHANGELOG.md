@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## sourcify-monitor@1.6.9 - 2026-12-03
+
+- Update dependencies
+
+## sourcify-monitor@1.6.8 - 2026-11-30
+
+- Update dependencies
+
 ## sourcify-monitor@1.6.7 - 2026-11-17
 
 - Update dependencies

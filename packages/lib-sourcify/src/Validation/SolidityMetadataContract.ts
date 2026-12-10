@@ -37,6 +37,10 @@ import { logDebug, logWarn } from '../logger';
 import { convertLibrariesToStdJsonFormat } from '../utils/utils';
 
 export const DEFAULT_IPFS_GATEWAY = 'https://ipfs.filebase.io/ipfs/';
+// A CID has no path separator, query or fragment.
+const IPFS_CID_REGEX = /^[A-Za-z0-9]{1,128}$/;
+// Max time to start the fetch of a missing source, counted from the start of fetchMissing.
+export const FETCH_MISSING_DEADLINE_MS = 10 * 60 * 1000;
 
 export class SolidityMetadataContract {
   metadata: Metadata;
@@ -215,8 +219,16 @@ export class SolidityMetadataContract {
    */
   async fetchMissing(): Promise<void> {
     const IPFS_PREFIX = 'dweb:/ipfs/';
+    const deadline = Date.now() + FETCH_MISSING_DEADLINE_MS;
+    const isPastDeadline = () => Date.now() > deadline;
 
     for (const fileName in this.missingSources) {
+      if (isPastDeadline()) {
+        logWarn('Deadline passed, not fetching more missing sources', {
+          fileName,
+        });
+        break;
+      }
       const file = this.missingSources[fileName];
       const hash = file.keccak256;
 
@@ -237,7 +249,17 @@ export class SolidityMetadataContract {
       } else {
         for (const url of file.urls) {
           if (url.startsWith(IPFS_PREFIX)) {
+            if (isPastDeadline()) {
+              break;
+            }
             const ipfsCID = url.slice(IPFS_PREFIX.length);
+            if (!IPFS_CID_REGEX.test(ipfsCID)) {
+              logWarn('Not fetching an IPFS URL with an invalid CID', {
+                fileName,
+                url,
+              });
+              continue;
+            }
             const ipfsUrl = SolidityMetadataContract.ipfsGateway.url + ipfsCID;
             retrievedContent = await performFetch(
               ipfsUrl,

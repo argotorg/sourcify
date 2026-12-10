@@ -1,6 +1,6 @@
 {
   "name": "@ethereum-sourcify/bytecode-utils",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Decode the CBOR encoded data at the end of an Ethereum contract's bytecode.",
   "main": "build/main/index.js",
   "typings": "build/main/index.d.ts",
@@ -53,7 +53,7 @@
     "chai": "4.5.0",
     "cz-conventional-changelog": "3.3.0",
     "mocha": "10.8.2",
-    "npm-run-all2": "9.0.4"
+    "npm-run-all2": "9.1.0"
   },
   "optionalDependencies": {
     "fsevents": "2.3.3"

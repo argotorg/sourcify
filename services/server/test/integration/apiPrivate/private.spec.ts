@@ -5,6 +5,7 @@ import { LocalChainFixture } from "../../helpers/LocalChainFixture";
 import { ServerFixture } from "../../helpers/ServerFixture";
 import {
   deployFromAbiAndBytecodeForCreatorTxHash,
+  getFinishedJob,
   hookIntoVerificationWorkerRun,
   verifyContract,
   verifyVyperV2,
@@ -15,6 +16,9 @@ import { StatusCodes } from "http-status-codes";
 import { SourcifyChain } from "@ethereum-sourcify/lib-sourcify";
 import { LOCAL_CHAINS } from "../../../src/sourcify-chains";
 import Sinon from "sinon";
+import http from "http";
+import net from "net";
+import type { AddressInfo } from "net";
 
 chai.use(chaiHttp);
 
@@ -95,6 +99,101 @@ describe("/private/replace-contract", function () {
     chai
       .expect(restoredMatchResult.rows[0].creation_values)
       .to.deep.equal(originalMatchResult.rows[0].creation_values);
+  });
+
+  it("should store the compiler's metadata text with replace-metadata (forceCompilation: true)", async () => {
+    // The NatSpec has non-ASCII characters. solc escapes them as \uXXXX in
+    // the metadata string and hashes that exact text into the bytecode.
+    const fixtureDir = path.join(
+      __dirname,
+      "..",
+      "..",
+      "sources",
+      "non-ascii-natspec",
+    );
+    const artifact = JSON.parse(
+      fs.readFileSync(path.join(fixtureDir, "artifact.json"), "utf8"),
+    );
+    const sourceName = "NonAsciiNatspec.sol";
+    const contractIdentifier = `${sourceName}:NonAsciiNatspec`;
+    const jsonInput = {
+      language: "Solidity",
+      sources: {
+        [sourceName]: {
+          content: fs.readFileSync(path.join(fixtureDir, sourceName), "utf8"),
+        },
+      },
+      settings: artifact.settings,
+    };
+
+    const { contractAddress, txHash } =
+      await deployFromAbiAndBytecodeForCreatorTxHash(
+        chainFixture.localSigner,
+        artifact.abi,
+        artifact.bytecode,
+        [],
+      );
+
+    const { resolveWorkers } = makeWorkersWait();
+    const verifyRes = await chai
+      .request(serverFixture.server.app)
+      .post(`/v2/verify/${chainFixture.chainId}/${contractAddress}`)
+      .send({
+        stdJsonInput: jsonInput,
+        compilerVersion: artifact.compilerVersion,
+        contractIdentifier,
+        creationTransactionHash: txHash,
+      });
+    chai.expect(verifyRes.status).to.equal(StatusCodes.ACCEPTED);
+    await resolveWorkers();
+    const job = await getFinishedJob(
+      serverFixture,
+      verifyRes.body.verificationId,
+    );
+    chai.expect(job.contract?.match).to.equal("exact_match");
+
+    const selectMetadataText = () =>
+      serverFixture.sourcifyDatabase.query(
+        "SELECT metadata::text AS metadata_text FROM compiled_contracts_metadata",
+      );
+
+    // A new verification stores the compiler's text
+    const storedResult = await selectMetadataText();
+    chai.expect(storedResult.rows).to.have.length(1);
+    chai.expect(storedResult.rows[0].metadata_text).to.equal(artifact.metadata);
+
+    // Simulate a row stored before the fix: the JSON.stringify form, which
+    // writes the non-ASCII characters raw
+    const oldText = JSON.stringify(JSON.parse(artifact.metadata));
+    chai.expect(oldText).to.not.equal(artifact.metadata);
+    await serverFixture.sourcifyDatabase.query(
+      "UPDATE compiled_contracts_metadata SET metadata = $1::json",
+      [oldText],
+    );
+
+    const replaceRes = await chai
+      .request(serverFixture.server.app)
+      .post("/private/replace-contract")
+      .set("authorization", `Bearer sourcify-test-token`)
+      .send({
+        address: contractAddress,
+        chainId: chainFixture.chainId,
+        forceCompilation: true,
+        jsonInput,
+        compilerVersion: artifact.compilerVersion,
+        compilationTarget: contractIdentifier,
+        forceRPCRequest: false,
+        customReplaceMethod: "replace-metadata",
+      });
+    chai.expect(replaceRes.status).to.equal(StatusCodes.OK);
+    chai.expect(replaceRes.body.replaced).to.be.true;
+
+    // The recompilation gives the compiler's text again
+    const replacedResult = await selectMetadataText();
+    chai.expect(replacedResult.rows).to.have.length(1);
+    chai
+      .expect(replacedResult.rows[0].metadata_text)
+      .to.equal(artifact.metadata);
   });
 
   it("should replace a vyper match contract and remove old data", async () => {
@@ -583,5 +682,88 @@ describe("/private/verify-deprecated", function () {
 
     chai.expect(onchainRuntimeHex).to.equal(deprecatedMessage);
     chai.expect(onchainCreationHex).to.equal(deprecatedMessage);
+  });
+});
+
+describe("/private authentication", function () {
+  const serverFixture = new ServerFixture();
+  let httpServer: http.Server;
+  let port: number;
+
+  // Sends a raw request line. HTTP clients normalize the request target.
+  const request = (requestLine: string, token?: string): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const body = JSON.stringify({ level: "debug" });
+      const socket = net.connect(port, "127.0.0.1");
+      let data = "";
+      socket.on("data", (chunk) => (data += chunk));
+      socket.on("error", reject);
+      socket.on("close", () => resolve(parseInt(data.split(" ")[1])));
+      socket.write(
+        `${requestLine} HTTP/1.1\r\nHost: localhost\r\n` +
+          (token ? `Authorization: Bearer ${token}\r\n` : "") +
+          "Content-Type: application/json\r\n" +
+          `Content-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+    });
+
+  before(function (done) {
+    httpServer = http.createServer(serverFixture.server.app).listen(0, () => {
+      port = (httpServer.address() as AddressInfo).port;
+      done();
+    });
+  });
+
+  after(function (done) {
+    httpServer.close(done);
+  });
+
+  it("should accept a request with the private token", async function () {
+    chai
+      .expect(
+        await request("POST /private/change-log-level", "sourcify-test-token"),
+      )
+      .to.equal(StatusCodes.OK);
+  });
+
+  it("should refuse a request without the private token", async function () {
+    for (const path of [
+      "/private/change-log-level",
+      "/private/replace-contract",
+      "/private/verify-deprecated",
+    ]) {
+      chai
+        .expect(await request(`POST ${path}`), path)
+        .to.equal(StatusCodes.UNAUTHORIZED);
+      chai
+        .expect(await request(`POST ${path}`, "wrong-token"), path)
+        .to.equal(StatusCodes.UNAUTHORIZED);
+    }
+  });
+
+  it("should refuse a request target that is not in origin form", async function () {
+    for (const path of [
+      "/private/change-log-level",
+      "/private/replace-contract",
+      "/private/verify-deprecated",
+    ]) {
+      for (const target of [`http://localhost${path}`, `${path}#`]) {
+        chai
+          .expect(await request(`POST ${target}`), target)
+          .to.equal(StatusCodes.BAD_REQUEST);
+      }
+    }
+    chai
+      .expect(await request("GET http://localhost/v2/contracts/1?limit=99999"))
+      .to.equal(StatusCodes.BAD_REQUEST);
+  });
+
+  it("should validate a HEAD request as a GET request", async function () {
+    chai
+      .expect(await request("HEAD /v2/contracts/31337?limit=1"))
+      .to.equal(StatusCodes.OK);
+    chai
+      .expect(await request("HEAD /v2/contracts/31337?limit=99999"))
+      .to.equal(StatusCodes.BAD_REQUEST);
   });
 });

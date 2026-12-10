@@ -1,3 +1,7 @@
+## @ethereum-sourcify/compilers@1.4.2 - 2026-11-30
+
+- Update dependencies
+
 ## @ethereum-sourcify/compilers@1.4.1 - 2026-11-17
 
 - Harden input validation for Fe source paths and compiler versions (#3074)

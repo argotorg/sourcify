@@ -1,3 +1,8 @@
+## sourcify-4byte@1.3.3 - 2026-11-30
+
+- feat(4byte): brownout windows for the api.openchain.xyz host (#3080)
+- Update dependencies
+
 ## sourcify-4byte@1.3.2 - 2026-11-17
 
 - Update dependencies

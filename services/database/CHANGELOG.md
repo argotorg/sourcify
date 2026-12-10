@@ -1,5 +1,9 @@
 # Changelog for `sourcify-database`
 
+## sourcify-database@2.16.1 - 2026-11-30
+
+- Update dependencies
+
 ## sourcify-database@2.16.0 - 2026-11-17
 
 - feat: stop empty ephemeral rows and schedule the verification jobs cleanup (#3062)

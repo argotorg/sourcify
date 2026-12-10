@@ -175,6 +175,37 @@ export function extractCallProtectionTransformation(
   };
 }
 
+// Solidity libraries compiled via IR keep the call protection address in this immutable.
+export const LIBRARY_DEPLOY_ADDRESS_IMMUTABLE = 'library_deploy_address';
+
+// Returns false when a reference of the library call protection immutable has a wrong onchain value.
+// The value must be the contract address, or the zero placeholder of the compiler output.
+export function isLibraryDeployAddressValid(
+  onchainRuntimeBytecodeWith0x: string,
+  immutableReferences: ImmutableReferences,
+  language: CompilationLanguage,
+  address: string,
+): boolean {
+  const references = immutableReferences[LIBRARY_DEPLOY_ADDRESS_IMMUTABLE];
+  if (language !== 'Solidity' || !references) {
+    return true;
+  }
+  const addressHex = address.toLowerCase().replace(/^0x/, '');
+  if (!/^[0-9a-f]{40}$/.test(addressHex)) {
+    return false;
+  }
+  const onchainRuntimeBytecode = onchainRuntimeBytecodeWith0x
+    .slice(2)
+    .toLowerCase();
+  return references.every(({ start, length }) => {
+    const value = onchainRuntimeBytecode.slice(start * 2, (start + length) * 2);
+    return (
+      value === addressHex.padStart(length * 2, '0') ||
+      value === '00'.repeat(length)
+    );
+  });
+}
+
 /**
  * Replaces the values of the immutable variables in the (onchain) deployed bytecode with zeros, so that the bytecode can be compared with the (offchain) recompiled bytecode.
  * Easier this way because we can simply replace with zeros
@@ -191,6 +222,12 @@ export function extractImmutablesTransformation(
   // Remove "0x" from the beginning of both bytecodes.
   const onchainRuntimeBytecode = onchainRuntimeBytecodeWith0x.slice(2);
   let populatedRecompiledBytecode = populatedRecompiledBytecodeWith0x.slice(2);
+
+  // An immutable with different values at different references is reported and refused
+  // The keys can come from user input (Yul). Objects without a prototype keep keys such as "toString" safe.
+  const inconsistentImmutables: { [astId: string]: string[] } =
+    Object.create(null);
+  const seenValues: { [astId: string]: string } = Object.create(null);
 
   const immutableReferenceEntries: Array<{
     astId: string;
@@ -228,6 +265,16 @@ export function extractImmutablesTransformation(
       );
     }
 
+    const seenValue = seenValues[astId];
+    if (seenValue === undefined) {
+      seenValues[astId] = immutableValue;
+    } else if (seenValue !== immutableValue) {
+      const values = (inconsistentImmutables[astId] ??= [`0x${seenValue}`]);
+      if (!values.includes(`0x${immutableValue}`)) {
+        values.push(`0x${immutableValue}`);
+      }
+    }
+
     // Save the transformation
     transformations.push(
       ImmutablesTransformation(
@@ -261,6 +308,10 @@ export function extractImmutablesTransformation(
     populatedRecompiledBytecode: '0x' + populatedRecompiledBytecode,
     transformations,
     transformationValues,
+    inconsistentImmutables:
+      Object.keys(inconsistentImmutables).length > 0
+        ? inconsistentImmutables
+        : undefined,
   };
 }
 
