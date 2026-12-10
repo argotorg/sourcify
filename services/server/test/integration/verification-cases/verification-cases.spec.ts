@@ -318,6 +318,13 @@ describe("Specific Verification Cases", function () {
     await testVerificationCase(testCase);
   });
 
+  it("should verify a Vyper 0.3.10 contract with multiple source files", async () => {
+    const testCase = (
+      await import("./testdata/vyper/multiple_sources_0.3.10.json")
+    ).default as unknown as VerificationTestCase;
+    await testVerificationCase(testCase);
+  });
+
   it("should verify a Vyper contract with storage_layout_overrides", async () => {
     const vyperTestStorageLayoutOverrides = (
       await import("./testdata/vyper/storage_layout_overrides.json")
