@@ -165,7 +165,6 @@ The server supports multiple storage backends:
 - **Private API**: Authenticated admin endpoints under `/private` (gated by config; not for public use)
   - Deprecated verification: `/private/verify-deprecated`
   - Contract replacement: `/private/replace-contract`
-  - Log level: `/private/change-log-level`
 - OpenAPI/Swagger documentation available at runtime at `/api-docs/swagger.json`
 
 ## Development Workflow

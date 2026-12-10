@@ -693,7 +693,7 @@ describe("/private authentication", function () {
   // Sends a raw request line. HTTP clients normalize the request target.
   const request = (requestLine: string, token?: string): Promise<number> =>
     new Promise((resolve, reject) => {
-      const body = JSON.stringify({ level: "debug" });
+      const body = JSON.stringify({});
       const socket = net.connect(port, "127.0.0.1");
       let data = "";
       socket.on("data", (chunk) => (data += chunk));
@@ -719,16 +719,16 @@ describe("/private authentication", function () {
   });
 
   it("should accept a request with the private token", async function () {
+    // The body is empty, so the validation fails after the authentication.
     chai
       .expect(
-        await request("POST /private/change-log-level", "sourcify-test-token"),
+        await request("POST /private/replace-contract", "sourcify-test-token"),
       )
-      .to.equal(StatusCodes.OK);
+      .to.equal(StatusCodes.BAD_REQUEST);
   });
 
   it("should refuse a request without the private token", async function () {
     for (const path of [
-      "/private/change-log-level",
       "/private/replace-contract",
       "/private/verify-deprecated",
     ]) {
@@ -743,7 +743,6 @@ describe("/private authentication", function () {
 
   it("should refuse a request target that is not in origin form", async function () {
     for (const path of [
-      "/private/change-log-level",
       "/private/replace-contract",
       "/private/verify-deprecated",
     ]) {
