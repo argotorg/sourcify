@@ -59,6 +59,14 @@ const initWorker = () => {
     );
   }
 
+  if (Piscina.workerData.rpcTimeout) {
+    SourcifyChain.setGlobalRpcTimeout(Piscina.workerData.rpcTimeout);
+  }
+
+  logger.info("Verification worker lib-sourcify config", {
+    rpcTimeout: SourcifyChain.getGlobalRpcTimeout(),
+  });
+
   const sourcifyChainInstanceMap = Piscina.workerData
     .sourcifyChainInstanceMap as { [chainId: string]: SourcifyChainInstance };
 

@@ -15,6 +15,7 @@ import type {
   EtherscanResult,
   SourcifyChainMap,
 } from "@ethereum-sourcify/lib-sourcify";
+import { SourcifyChain } from "@ethereum-sourcify/lib-sourcify";
 import { SimilarityRecentlyFailedError } from "../../src/server/apiv2/errors";
 import { testS3Bucket, testS3Path } from "../helpers/S3ClientMock";
 import { MockVerificationExport } from "../helpers/mocks";
@@ -270,6 +271,31 @@ describe("VerificationService", function () {
       minThreads: 2,
       maxThreads: 8,
     });
+  });
+
+  it("should send the global RPC timeout to the workers", function () {
+    const defaultRpcTimeout = SourcifyChain.getGlobalRpcTimeout();
+    SourcifyChain.setGlobalRpcTimeout(30000);
+    try {
+      verificationService = new VerificationService(
+        {
+          initCompilers: false,
+          sourcifyChainMap: {},
+          solcRepoPath: config.get("solcRepo"),
+          solJsonRepoPath: config.get("solJsonRepo"),
+          vyperRepoPath: config.get("vyperRepo"),
+          feRepoPath: config.get("feRepo"),
+          solarRepoPath: config.get("solarRepo"),
+        },
+        createMockStorageService("no-job"),
+      );
+    } finally {
+      SourcifyChain.setGlobalRpcTimeout(defaultRpcTimeout);
+    }
+
+    expect(
+      verificationService["workerPool"].options.workerData.rpcTimeout,
+    ).to.equal(30000);
   });
 
   it("should not stop and start idle workers with an odd number of CPUs", async function () {
