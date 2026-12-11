@@ -126,7 +126,7 @@ describe("Monitor", function () {
     it("should return string RPC unchanged", () => {
       const rpc = "https://example.com/rpc";
       const result = authenticateRpcs({ chainId: 1, rpc: [rpc], name: "Test" });
-      expect(result).to.deep.equal([{ rpc }]);
+      expect(result).to.deep.equal([{ rpc, maskedUrl: rpc }]);
     });
 
     it("should replace API key in URL for ApiKey type", () => {
@@ -138,7 +138,10 @@ describe("Monitor", function () {
       };
       const result = authenticateRpcs({ chainId: 1, rpc: [rpc], name: "Test" });
       expect(result).to.deep.equal([
-        { rpc: "https://example.com/rpc/testkey123" },
+        {
+          rpc: "https://example.com/rpc/testkey123",
+          maskedUrl: "https://example.com/rpc/***",
+        },
       ]);
     });
 
@@ -153,7 +156,10 @@ describe("Monitor", function () {
       };
       const result = authenticateRpcs({ chainId: 1, rpc: [rpc], name: "Test" });
       expect(result).to.deep.equal([
-        { rpc: "https://test-subdomain.example.com/rpc/testkey123" },
+        {
+          rpc: "https://test-subdomain.example.com/rpc/testkey123",
+          maskedUrl: "https://***.example.com/rpc/***",
+        },
       ]);
     });
 
@@ -180,6 +186,7 @@ describe("Monitor", function () {
 
       const fetchRequest = result[0].rpc as FetchRequestRPC;
       expect(fetchRequest.url).to.equal("https://rpc.ethpandaops.io/test");
+      expect(result[0].maskedUrl).to.equal("https://rpc.ethpandaops.io/test");
       expect(fetchRequest.headers).to.be.an("array");
       expect(fetchRequest.headers).to.have.lengthOf(2);
       expect(fetchRequest.headers).to.deep.include({
@@ -379,5 +386,4 @@ describe("Monitor", function () {
 
     expect(similarityScope.isDone()).to.be.true;
   });
-  // Add more test cases as needed
 });
