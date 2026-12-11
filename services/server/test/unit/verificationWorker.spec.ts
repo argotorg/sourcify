@@ -13,6 +13,7 @@ import { LOCAL_CHAINS } from "../../src/sourcify-chains";
 import {
   SolidityCompilation,
   SolarCompilation,
+  SourcifyChain,
   type SourcifyChainInstance,
   type SolidityJsonInput,
   type SoliditySettings,
@@ -37,6 +38,8 @@ chai.use(chaiHttp);
 describe("verificationWorker", function () {
   const chainFixture = new LocalChainFixture();
   const piscinaSandbox = Sinon.createSandbox();
+  const defaultRpcTimeout = SourcifyChain.getGlobalRpcTimeout();
+  const workerRpcTimeout = 30000;
 
   before(async () => {
     const sourcifyChainInstanceMap = LOCAL_CHAINS.reduce(
@@ -52,11 +55,14 @@ describe("verificationWorker", function () {
       solJsonRepoPath: config.get("solJsonRepo"),
       vyperRepoPath: config.get("vyperRepo"),
       solarRepoPath: config.get("solarRepo"),
+      rpcTimeout: workerRpcTimeout,
     });
+    piscinaSandbox.spy(SourcifyChain, "setGlobalRpcTimeout");
   });
 
   after(() => {
     piscinaSandbox.restore();
+    SourcifyChain.setGlobalRpcTimeout(defaultRpcTimeout);
   });
 
   const assertVerificationExport = (result: VerifyOutput) => {
@@ -197,6 +203,25 @@ describe("verificationWorker", function () {
       errorData: data,
     });
   };
+
+  describe("initWorker", function () {
+    it("should set the RPC timeout from workerData", async () => {
+      // The first worker call runs initWorker.
+      await verifySimilarity({
+        chainId: chainFixture.chainId,
+        address: chainFixture.defaultContractAddress,
+        runtimeBytecode: chainFixture.defaultContractArtifact.deployedBytecode,
+        creationData: {},
+        candidates: [],
+      });
+
+      Sinon.assert.calledWith(
+        SourcifyChain.setGlobalRpcTimeout as Sinon.SinonSpy,
+        workerRpcTimeout,
+      );
+      expect(SourcifyChain.getGlobalRpcTimeout()).to.equal(workerRpcTimeout);
+    });
+  });
 
   describe("verifyFromJsonInput", function () {
     it("should verify a Solidity contract", async () => {
