@@ -1,0 +1,108 @@
+{
+  "_comment": "Vyper 0.4.1 returns a transient storage layout on Cancun.",
+  "onchain": {
+    "creationBytecode": "0x61000361000f6000396100036000f35f5ffd855820852a7dcc9c7b0756d72d98fd3f1c5dd9771e0e5278101dcf9d13bad60442ecb2038000a1657679706572830004010033",
+    "deployedBytecode": "0x5f5ffd"
+  },
+  "input": {
+    "compilerVersion": "0.4.1+commit.8a93dd27",
+    "contractIdentifier": "test.vy:test",
+    "stdJsonInput": {
+      "language": "Vyper",
+      "sources": {
+        "test.vy": {
+          "content": "scratch: transient(uint256)\n"
+        }
+      },
+      "settings": {
+        "evmVersion": "cancun"
+      }
+    }
+  },
+  "output": {
+    "creationBytecode": "0x61000361000f6000396100036000f35f5ffd855820852a7dcc9c7b0756d72d98fd3f1c5dd9771e0e5278101dcf9d13bad60442ecb2038000a1657679706572830004010033",
+    "deployedBytecode": "0x5f5ffd",
+    "compilationArtifacts": {
+      "abi": [],
+      "sources": {
+        "test.vy": {
+          "id": 0
+        }
+      },
+      "devdoc": {},
+      "userdoc": {},
+      "storageLayout": null,
+      "transientStorageLayout": {
+        "scratch": {
+          "n_slots": 1,
+          "slot": 1,
+          "type": "uint256"
+        }
+      }
+    },
+    "creationCodeArtifacts": {
+      "sourceMap": {
+        "breakpoints": [],
+        "error_map": {
+          "15": "fallback function",
+          "16": "fallback function",
+          "17": "fallback function"
+        },
+        "pc_ast_map": {
+          "0": [0, 0]
+        },
+        "pc_ast_map_item_keys": ["source_id", "node_id"],
+        "pc_breakpoints": [],
+        "pc_jump_map": {
+          "0": "-",
+          "15": "-"
+        },
+        "pc_pos_map": {
+          "0": [1, 0, 1, 28]
+        },
+        "pc_pos_map_compressed": "0:28:0:-;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1;-1:-1:-1:-;-1:-1:-1;-1:-1:-1"
+      },
+      "linkReferences": null,
+      "cborAuxdata": {
+        "1": {
+          "offset": 18,
+          "value": "0x855820852a7dcc9c7b0756d72d98fd3f1c5dd9771e0e5278101dcf9d13bad60442ecb2038000a1657679706572830004010033"
+        }
+      }
+    },
+    "runtimeCodeArtifacts": {
+      "sourceMap": {
+        "breakpoints": [],
+        "error_map": {
+          "0": "fallback function",
+          "1": "fallback function",
+          "2": "fallback function"
+        },
+        "pc_ast_map": {
+          "0": [0, 0]
+        },
+        "pc_ast_map_item_keys": ["source_id", "node_id"],
+        "pc_breakpoints": [],
+        "pc_jump_map": {
+          "0": "-"
+        },
+        "pc_pos_map": {
+          "0": [1, 0, 1, 28]
+        },
+        "pc_pos_map_compressed": "0:28:0:-;-1:-1:-1;-1:-1:-1"
+      },
+      "immutableReferences": null,
+      "linkReferences": null,
+      "cborAuxdata": {}
+    },
+    "metadata": null
+  },
+  "verification": {
+    "creationMatch": "exact_match",
+    "runtimeMatch": "match",
+    "creationTransformations": [],
+    "creationValues": {},
+    "runtimeTransformations": [],
+    "runtimeValues": {}
+  }
+}

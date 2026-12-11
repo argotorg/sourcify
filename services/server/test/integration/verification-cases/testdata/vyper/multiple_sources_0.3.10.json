@@ -1,0 +1,87 @@
+{
+  "_comment": "verify a Vyper 0.3.10 contract whose input has a second source file, which the legacy formatter requires in outputSelection",
+  "onchain": {
+    "creationBytecode": "0x61006161000f6000396100616000f35f3560e01c63a087a87e81186100595760243610341761005d576004358060a01c61005d576040526020604051633fa4f245606052602060606004607c845afa61004b573d5f5f3e3d5ffd5b60203d1061005d5760609050f35b5f5ffd5b5f80fd8418618000a16576797065728300030a0012",
+    "deployedBytecode": "0x5f3560e01c63a087a87e81186100595760243610341761005d576004358060a01c61005d576040526020604051633fa4f245606052602060606004607c845afa61004b573d5f5f3e3d5ffd5b60203d1061005d5760609050f35b5f5ffd5b5f80fd"
+  },
+  "input": {
+    "compilerVersion": "0.3.10+commit.91361694",
+    "contractIdentifier": "A.vy:A",
+    "stdJsonInput": {
+      "language": "Vyper",
+      "sources": {
+        "A.vy": {
+          "content": "import B as B\n\n@external\n@view\ndef read(target: address) -> uint256:\n    return B(target).value()\n"
+        },
+        "B.vy": {
+          "content": "@external\n@view\ndef value() -> uint256:\n    return 42\n"
+        }
+      },
+      "settings": {
+        "evmVersion": "shanghai"
+      }
+    }
+  },
+  "output": {
+    "creationBytecode": "0x61006161000f6000396100616000f35f3560e01c63a087a87e81186100595760243610341761005d576004358060a01c61005d576040526020604051633fa4f245606052602060606004607c845afa61004b573d5f5f3e3d5ffd5b60203d1061005d5760609050f35b5f5ffd5b5f80fd8418618000a16576797065728300030a0012",
+    "deployedBytecode": "0x5f3560e01c63a087a87e81186100595760243610341761005d576004358060a01c61005d576040526020604051633fa4f245606052602060606004607c845afa61004b573d5f5f3e3d5ffd5b60203d1061005d5760609050f35b5f5ffd5b5f80fd",
+    "compilationArtifacts": {
+      "abi": [
+        {
+          "inputs": [
+            {
+              "name": "target",
+              "type": "address"
+            }
+          ],
+          "name": "read",
+          "outputs": [
+            {
+              "name": "",
+              "type": "uint256"
+            }
+          ],
+          "stateMutability": "view",
+          "type": "function"
+        }
+      ],
+      "sources": {
+        "A.vy": {
+          "id": 0
+        },
+        "B.vy": {
+          "id": 1
+        }
+      },
+      "devdoc": {},
+      "userdoc": {},
+      "storageLayout": null,
+      "transientStorageLayout": null
+    },
+    "creationCodeArtifacts": {
+      "sourceMap": null,
+      "linkReferences": null,
+      "cborAuxdata": {
+        "1": {
+          "offset": 112,
+          "value": "0x8418618000a16576797065728300030a0012"
+        }
+      }
+    },
+    "runtimeCodeArtifacts": {
+      "sourceMap": "-1:-1:0:-;;;;;;;;:::-;;;;;;;:::-;;;;;;;:::-;40:15;;31:66;80:9;:17;-1:-1;;;;;;;80:17;-1:-1;;;:::-;;;;;;;;:::-;;;;;:::-;;80:17;;31:66;-1:-1::-;;;;:::-;;;",
+      "immutableReferences": null,
+      "linkReferences": null,
+      "cborAuxdata": {}
+    },
+    "metadata": null
+  },
+  "verification": {
+    "creationMatch": "match",
+    "runtimeMatch": "match",
+    "creationTransformations": [],
+    "creationValues": {},
+    "runtimeTransformations": [],
+    "runtimeValues": {}
+  }
+}

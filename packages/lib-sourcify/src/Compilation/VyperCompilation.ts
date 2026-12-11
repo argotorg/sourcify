@@ -7,7 +7,7 @@ import {
   splitAuxdata,
   type VyperDecodedObject,
 } from '@ethereum-sourcify/bytecode-utils';
-import semver, { gte, gt, lt } from 'semver';
+import semver, { gte, lt } from 'semver';
 import { isValidVyperVersion } from '@ethereum-sourcify/compilers-types';
 import type {
   VyperJsonInput,
@@ -46,21 +46,26 @@ export function returnFixedVyperVersion(compilerVersion: string): string {
   return result;
 }
 
-// evm.bytecode.sourceMap is supported from 0.4.0rc4 onwards.
-// compilerVersionCompatibleWithSemver strips the rc/b suffix, so all 0.4.0
-// variants look the same to semver — we must inspect the raw version for that
-// specific boundary.
-export function supportsCreationBytecodeSourceMap(
+const VYPER_PRERELEASE_TAGS: Record<string, string> = {
+  a: 'alpha',
+  b: 'beta',
+  rc: 'rc',
+};
+
+/**
+ * Convert a Vyper version to semver and keep its prerelease tag, for example
+ * 0.4.1b4+commit.4507d2a6 -> 0.4.1-beta.4. returnFixedVyperVersion drops the
+ * tag, so use this for checks that fall between prereleases of one version.
+ */
+export function vyperVersionToSemverPrerelease(
   compilerVersion: string,
-  compatibleVersion: string,
-): boolean {
-  if (gt(compatibleVersion, '0.4.0')) return true;
-  if (lt(compatibleVersion, '0.4.0')) return false;
-  // Exactly 0.4.0 — inspect the original version string
-  if (/0\.4\.0b\d+/.test(compilerVersion)) return false;
-  const rcMatch = compilerVersion.match(/0\.4\.0rc(\d+)/);
-  if (rcMatch) return parseInt(rcMatch[1]) >= 4;
-  return true; // stable 0.4.0
+): string {
+  const [version] = compilerVersion.split('+');
+  return version.replace(
+    /(a|b|rc)(\d+)$/,
+    (_, tag: string, number: string) =>
+      `-${VYPER_PRERELEASE_TAGS[tag]}.${number}`,
+  );
 }
 
 export function returnAuxdataStyle(
@@ -158,24 +163,31 @@ export class VyperCompilation extends AbstractCompilation {
       outputs.push('devdoc');
     }
 
-    // layout is only supported from 0.4.1 onwards (including betas and rcs)
-    if (gte(this.compilerVersionCompatibleWithSemver, '0.4.1')) {
+    const versionWithPrerelease = vyperVersionToSemverPrerelease(
+      this.compilerVersion,
+    );
+
+    // The Standard JSON formatter began returning layout in 0.4.1b4.
+    if (gte(versionWithPrerelease, '0.4.1-beta.4')) {
       outputs.push('layout');
     }
 
     // evm.bytecode.sourceMap is only supported from 0.4.0rc4 onwards
-    if (
-      supportsCreationBytecodeSourceMap(
-        this.compilerVersion,
-        this.compilerVersionCompatibleWithSemver,
-      )
-    ) {
+    if (gte(versionWithPrerelease, '0.4.0-rc.4')) {
       outputs.push('evm.bytecode.sourceMap');
     }
 
-    const outputSelection = {
+    const outputSelection: Record<string, string[]> = {
       [this.compilationTarget.path]: outputs,
     };
+    // The legacy Standard JSON formatter indexes this map for every source.
+    // Module-capable releases compile only the selected targets.
+    if (lt(this.compilerVersionCompatibleWithSemver, '0.4.0-0')) {
+      for (const path of Object.keys(this.jsonInput.sources)) {
+        if (path !== this.compilationTarget.path)
+          outputSelection[path] = ['ast'];
+      }
+    }
     this.jsonInput.settings = { ...this.jsonInput.settings, outputSelection };
   }
 
