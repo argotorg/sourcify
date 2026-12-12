@@ -1163,6 +1163,38 @@ CREATE TABLE public.contracts (
 
 
 --
+-- Name: immutable_proxies; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.immutable_proxies (
+    id bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    deployment_id uuid NOT NULL,
+    proxy_type character varying NOT NULL,
+    implementation_address bytea NOT NULL
+);
+
+
+--
+-- Name: immutable_proxies_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.immutable_proxies_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: immutable_proxies_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.immutable_proxies_id_seq OWNED BY public.immutable_proxies.id;
+
+
+--
 -- Name: schema_migrations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1205,12 +1237,14 @@ CREATE TABLE public.sources (
 
 CREATE TABLE public.sourcify_matches (
     id bigint NOT NULL,
-    verified_contract_id bigint NOT NULL,
+    verified_contract_id bigint,
     creation_match character varying,
     runtime_match character varying,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    chain_id bigint NOT NULL
+    chain_id bigint NOT NULL,
+    immutable_proxy_id bigint,
+    CONSTRAINT sourcify_matches_one_target CHECK ((num_nonnulls(verified_contract_id, immutable_proxy_id) = 1))
 );
 
 
@@ -1338,17 +1372,17 @@ ALTER SEQUENCE public.verified_contracts_id_seq OWNED BY public.verified_contrac
 
 
 --
+-- Name: immutable_proxies id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.immutable_proxies ALTER COLUMN id SET DEFAULT nextval('public.immutable_proxies_id_seq'::regclass);
+
+
+--
 -- Name: sourcify_matches id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.sourcify_matches ALTER COLUMN id SET DEFAULT nextval('public.sourcify_matches_id_seq'::regclass);
-
-
---
--- Name: sourcify_matches verified_contract_id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.sourcify_matches ALTER COLUMN verified_contract_id SET DEFAULT nextval('public.sourcify_matches_verified_contract_id_seq'::regclass);
 
 
 --
@@ -1460,6 +1494,22 @@ ALTER TABLE ONLY public.contracts
 
 ALTER TABLE ONLY public.contracts
     ADD CONSTRAINT contracts_pseudo_pkey UNIQUE (creation_code_hash, runtime_code_hash);
+
+
+--
+-- Name: immutable_proxies immutable_proxies_deployment_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.immutable_proxies
+    ADD CONSTRAINT immutable_proxies_deployment_id_key UNIQUE (deployment_id);
+
+
+--
+-- Name: immutable_proxies immutable_proxies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.immutable_proxies
+    ADD CONSTRAINT immutable_proxies_pkey PRIMARY KEY (id);
 
 
 --
@@ -1714,6 +1764,13 @@ CREATE INDEX sources_created_at ON public.sources USING btree (created_at);
 --
 
 CREATE INDEX sourcify_matches_chain_id_id_desc_idx ON public.sourcify_matches USING btree (chain_id, id DESC);
+
+
+--
+-- Name: sourcify_matches_immutable_proxy_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sourcify_matches_immutable_proxy_id_idx ON public.sourcify_matches USING btree (immutable_proxy_id) WHERE (immutable_proxy_id IS NOT NULL);
 
 
 --
@@ -2246,6 +2303,22 @@ ALTER TABLE ONLY public.contracts
 
 
 --
+-- Name: immutable_proxies immutable_proxies_deployment_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.immutable_proxies
+    ADD CONSTRAINT immutable_proxies_deployment_id_fk FOREIGN KEY (deployment_id) REFERENCES public.contract_deployments(id) ON UPDATE RESTRICT ON DELETE RESTRICT;
+
+
+--
+-- Name: sourcify_matches sourcify_matches_immutable_proxy_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sourcify_matches
+    ADD CONSTRAINT sourcify_matches_immutable_proxy_id_fk FOREIGN KEY (immutable_proxy_id) REFERENCES public.immutable_proxies(id) ON UPDATE RESTRICT ON DELETE RESTRICT;
+
+
+--
 -- Name: sourcify_matches sourcify_matches_verified_contract_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2329,4 +2402,7 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20260915115359'),
     ('20261020100000'),
     ('20261110100000'),
-    ('20261110100100');
+    ('20261110100100'),
+    ('20261201100000'),
+    ('20261201100050'),
+    ('20261201100100');

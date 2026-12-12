@@ -237,6 +237,15 @@ paths:
         - `compilation` — sub-fields: `language`, `compiler`, `compilerVersion`, `compilerSettings`, `name`, `fullyQualifiedName`
         - `signatures` — sub-fields: `function`, `event`, `error`
         - `proxyResolution` – proxy detection result (no sub-fields)
+
+        **Immutable proxies:**
+
+        An immutable proxy has the address of its implementation fixed in its bytecode (for example an EIP-1167 proxy) and has no source code of its own. Sourcify stores such a proxy when it receives a verification request for the proxy address. The lookup of a stored proxy follows it to the implementation:
+
+        `proxyResolution` is always part of the response, with `followed: true`.
+
+        - If the implementation is verified, the response is `200` with the data of the implementation and the requested `address`.
+        - If the implementation is not verified, the response is `404` with `match: null`. The `deployment` fields and the `onchainBytecode` are then those of the proxy, when they are requested.
       operationId: get-contract
       parameters:
         - name: fields
@@ -278,6 +287,8 @@ paths:
         Success returns an array of VerifiedContractMinimal objects under `results` field.
 
         If not verified on any chain, the `results` array will be empty.
+
+        A stored immutable proxy is in the `results` on each chain where its implementation is verified. It has the match status of the implementation.
       operationId: get-contract-all-chains
       parameters:
         - $ref: "#/components/parameters/address"
@@ -337,7 +348,10 @@ paths:
       tags:
         - Contract Lookup
       summary: List of verified contracts per chain
-      description: Retrieve the verified contracts on a chain
+      description: |-
+        Retrieve the verified contracts on a chain.
+
+        The list also has the stored immutable proxies. A proxy has the match status of its implementation, or `null` when the implementation is not verified.
       operationId: get-v2-contracts-chainId
       parameters:
         - name: sort
@@ -1277,6 +1291,21 @@ components:
                   implementations:
                     - address: "0x751D7C0Cf91a9b7704541b44E5fF7BeC3D2caA6F"
                       name: Logic contract
+            Immutable proxy with a verified implementation:
+              value:
+                match: exact_match
+                creationMatch: exact_match
+                runtimeMatch: exact_match
+                chainId: "11155111"
+                address: "0x2C721E87089E411aA2a642DF7d85f5B2470327B0"
+                verifiedAt: "2024-07-24T12:00:00Z"
+                proxyResolution:
+                  isProxy: true
+                  proxyType: EIP1167Proxy
+                  implementations:
+                    - address: "0xf68Aef41d9761eDE932dCAC5639dC29094AC414D"
+                      name: CounterImpl
+                  followed: true
             Proxy resolution with non-proxy contract:
               value:
                 match: exact_match
@@ -1392,11 +1421,16 @@ components:
                 message: Etherscan API key limit reached
                 errorId: 1ac6b91a-0605-4459-93dc-18f210a70192
     ContractNotVerifiedResponse:
-      description: The contract is not verified on Sourcify
+      description: The contract is not verified on Sourcify. For a stored immutable proxy whose implementation is not verified, the response also has `proxyResolution`.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/VerifiedContractMinimal"
+            allOf:
+              - $ref: "#/components/schemas/VerifiedContractMinimal"
+              - type: object
+                properties:
+                  proxyResolution:
+                    $ref: "#/components/schemas/ProxyResolution"
           examples:
             Example 1:
               value:
@@ -1405,6 +1439,19 @@ components:
                 runtimeMatch: null
                 chainId: "11155111"
                 address: "0xDFEBAd708F803af22e81044aD228Ff77C83C935c"
+            Immutable proxy with an implementation that is not verified:
+              value:
+                match: null
+                creationMatch: null
+                runtimeMatch: null
+                chainId: "11155111"
+                address: "0x2C721E87089E411aA2a642DF7d85f5B2470327B0"
+                proxyResolution:
+                  isProxy: true
+                  proxyType: EIP1167Proxy
+                  implementations:
+                    - address: "0xf68Aef41d9761eDE932dCAC5639dC29094AC414D"
+                  followed: true
     VerificationJobNotFound:
       description: The job is not found with this ID
       content:
@@ -1865,12 +1912,18 @@ components:
                 description: Only present if the implementation contract was verified by Sourcify
               address:
                 $ref: "#/components/schemas/Address"
+        followed:
+          type: boolean
+          description: Only present, and always `true`, for a stored immutable proxy. The lookup followed the proxy, so the contract data in the response is that of the implementation. If the implementation is not verified, the response has no match.
         proxyResolutionError:
           $ref: "#/components/schemas/GenericErrorResponse"
     ProxyType:
       type: string
       enum:
         - EIP1167Proxy
+        - ZeroAgeProxy
+        - Push0Proxy
+        - VyperProxy
         - FixedProxy
         - EIP1967Proxy
         - GnosisSafeProxy

@@ -26,6 +26,7 @@ import { SolarLocal } from "../compiler/local/SolarLocal";
 import { v4 as uuidv4 } from "uuid";
 import { getCreatorTx } from "../utils/contract-creation-util";
 import type {
+  ImmutableProxyExport,
   VerifyErrorExport,
   VerifyFromEtherscanInput,
   VerifyFromJsonInput,
@@ -39,6 +40,7 @@ import { asyncLocalStorage } from "../../../common/async-context";
 import SourcifyChainMock from "../utils/SourcifyChainMock";
 import { createPreRunCompilationFromStoredCandidate } from "../utils/database-util";
 import { createCompilationFromJsonInput } from "../utils/compilation";
+import { detectImmutableProxy } from "../utils/proxy-contract-util";
 
 export const filename = resolve(__filename);
 
@@ -135,14 +137,57 @@ export async function verifySimilarity(
   return runWorkerFunctionWithContext(_verifySimilarity, input);
 }
 
-async function _verifyFromJsonInput({
+// An immutable proxy has no source of its own, so nothing is compiled for it
+async function findImmutableProxy({
   chainId,
   address,
-  jsonInput,
-  compilerVersion,
-  compilationTarget,
-  creationTransactionHash,
-}: VerifyFromJsonInput): Promise<VerifyOutput> {
+  skipImmutableProxyDetection,
+}: {
+  chainId: string;
+  address: string;
+  skipImmutableProxyDetection?: boolean;
+}): Promise<ImmutableProxyExport | undefined> {
+  if (skipImmutableProxyDetection) {
+    return undefined;
+  }
+  try {
+    const onchainRuntimeBytecode =
+      await chainRepository.sourcifyChainMap[chainId].getBytecode(address);
+    const immutableProxy = await detectImmutableProxy(
+      onchainRuntimeBytecode,
+      address,
+    );
+    return immutableProxy
+      ? { ...immutableProxy, onchainRuntimeBytecode }
+      : undefined;
+  } catch (error: any) {
+    // The verification reports an unreachable RPC with its own error code
+    logger.debug("Could not check for an immutable proxy", {
+      chainId,
+      address,
+      error: error?.message,
+    });
+    return undefined;
+  }
+}
+
+async function _verifyFromJsonInput(
+  input: VerifyFromJsonInput,
+): Promise<VerifyOutput> {
+  const {
+    chainId,
+    address,
+    jsonInput,
+    compilerVersion,
+    compilationTarget,
+    creationTransactionHash,
+  } = input;
+
+  const immutableProxyExport = await findImmutableProxy(input);
+  if (immutableProxyExport) {
+    return { immutableProxyExport };
+  }
+
   let compilation: AnyCompilation;
   try {
     compilation = createCompilationFromJsonInput(
@@ -192,13 +237,17 @@ async function _verifyFromJsonInput({
   };
 }
 
-async function _verifyFromMetadata({
-  chainId,
-  address,
-  metadata,
-  sources,
-  creationTransactionHash,
-}: VerifyFromMetadataInput): Promise<VerifyOutput> {
+async function _verifyFromMetadata(
+  input: VerifyFromMetadataInput,
+): Promise<VerifyOutput> {
+  const { chainId, address, metadata, sources, creationTransactionHash } =
+    input;
+
+  const immutableProxyExport = await findImmutableProxy(input);
+  if (immutableProxyExport) {
+    return { immutableProxyExport };
+  }
+
   const sourcesList = Object.entries(sources).map(([path, content]) => ({
     path,
     content,
@@ -280,11 +329,16 @@ async function _verifyFromMetadata({
   };
 }
 
-async function _verifyFromEtherscan({
-  chainId,
-  address,
-  etherscanResult,
-}: VerifyFromEtherscanInput): Promise<VerifyOutput> {
+async function _verifyFromEtherscan(
+  input: VerifyFromEtherscanInput,
+): Promise<VerifyOutput> {
+  const { chainId, address, etherscanResult } = input;
+
+  const immutableProxyExport = await findImmutableProxy(input);
+  if (immutableProxyExport) {
+    return { immutableProxyExport };
+  }
+
   let compilation: SolidityCompilation | VyperCompilation;
   try {
     compilation = await EtherscanUtils.getCompilationFromEtherscanResult(
@@ -304,6 +358,8 @@ async function _verifyFromEtherscan({
     jsonInput: compilation.jsonInput,
     compilerVersion: compilation.compilerVersion,
     compilationTarget: compilation.compilationTarget,
+    // Checked above
+    skipImmutableProxyDetection: true,
   });
 }
 
