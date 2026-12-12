@@ -347,6 +347,7 @@ export class Verification {
             path: source,
             content: this.compilation.jsonInput.sources[source].content,
           })),
+          this.compilation.metadataText,
         );
         if (
           await solidityMetadataContract.tryToFindPerfectMetadata(

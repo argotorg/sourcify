@@ -1,5 +1,4 @@
 import type { PathContent, VariedPathContent } from './ValidationTypes';
-import { id as keccak256str } from 'ethers';
 
 export const CONTENT_VARIATORS = [
   (content: string) => content.replace(/\r?\n/g, '\r\n'),
@@ -39,7 +38,10 @@ export function reorderAlphabetically(obj: any): any {
   const ordered: any = {};
 
   Object.keys(obj)
-    .sort((a, b) => a.localeCompare(b))
+    // Byte order of the UTF-8 keys, as solc sorts them (std::map). UTF-16 code
+    // unit order gives the same result, except for keys that differ at a
+    // character above U+FFFF (emoji), which we ignore.
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     .forEach((key: string) => {
       ordered[key] = reorderAlphabetically(obj[key]);
     });
@@ -81,25 +83,4 @@ export function generateVariations(
       variation: contentVariator + '.' + endingVariator,
     };
   });
-}
-
-/**
- * Generates a map of files indexed by the keccak hash of their content.
- *
- * @param  {string[]}  files Array containing sources.
- * @returns Map object that maps hash to PathContent.
- */
-export function getVariationsByContentHash(
-  files: PathContent[],
-): Map<string, VariedPathContent> {
-  const byHash: Map<string, VariedPathContent> = new Map();
-
-  for (const pathContent of files) {
-    for (const variation of generateVariations(pathContent)) {
-      const calculatedHash = keccak256str(variation.content);
-      byHash.set(calculatedHash, variation);
-    }
-  }
-
-  return byHash;
 }
