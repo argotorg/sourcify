@@ -59,7 +59,25 @@
       ],
       "devdoc": null,
       "userdoc": null,
-      "storageLayout": null,
+      "storageLayout": {
+        "storage": [
+          {
+            "astId": 4,
+            "contract": "contracts/Ledger.sol:Ledger",
+            "label": "total",
+            "offset": 0,
+            "slot": "0",
+            "type": "t_uint256"
+          }
+        ],
+        "types": {
+          "t_uint256": {
+            "encoding": "inplace",
+            "label": "uint256",
+            "numberOfBytes": "32"
+          }
+        }
+      },
       "transientStorageLayout": null,
       "sources": {
         "contracts/Ledger.sol": {

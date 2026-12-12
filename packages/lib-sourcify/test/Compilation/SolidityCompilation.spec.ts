@@ -4,16 +4,20 @@ import path from 'path';
 import fs from 'fs';
 import {
   SolidityCompilation,
+  supportsHistoricalSolidityStorageLayoutExtraction,
   DEFAULT_OUTPUT_SELECTION_FIELDS,
 } from '../../src/Compilation/SolidityCompilation';
 import { solc } from '../utils';
 import {
   CompilationError,
   type CompilationTarget,
+  type ISolidityCompiler,
 } from '../../src/Compilation/CompilationTypes';
 import type {
   SolidityJsonInput,
+  SolidityOutput,
   SolidityOutputContract,
+  StorageLayout,
   Metadata,
 } from '@ethereum-sourcify/compilers-types';
 import chaiAsPromised from 'chai-as-promised';
@@ -41,6 +45,29 @@ function getCompilationTargetFromMetadata(
 }
 
 describe('SolidityCompilation', () => {
+  it('recovers historical layouts only when bytecode binds the source metadata', () => {
+    expect(
+      supportsHistoricalSolidityStorageLayoutExtraction(
+        '0.4.6+commit.2dabbdf0',
+      ),
+    ).to.equal(false);
+    expect(
+      supportsHistoricalSolidityStorageLayoutExtraction(
+        '0.4.7+commit.822622cf',
+      ),
+    ).to.equal(true);
+    expect(
+      supportsHistoricalSolidityStorageLayoutExtraction(
+        '0.5.12+commit.7709ece9',
+      ),
+    ).to.equal(true);
+    expect(
+      supportsHistoricalSolidityStorageLayoutExtraction(
+        '0.5.13+commit.5b0b510c',
+      ),
+    ).to.equal(false);
+  });
+
   it('should compile a simple contract', async () => {
     const contractPath = path.join(__dirname, '..', 'sources', 'Storage');
     const metadata = JSON.parse(
@@ -140,6 +167,7 @@ describe('SolidityCompilation', () => {
     );
 
     await compilation.compile();
+
     await compilation.generateCborAuxdataPositions();
     expect(compilation.runtimeBytecodeCborAuxdata).to.deep.equal({
       '1': {
@@ -193,6 +221,7 @@ describe('SolidityCompilation', () => {
     );
 
     await compilation.compile();
+
     await compilation.generateCborAuxdataPositions();
 
     expect(compilation.runtimeBytecodeCborAuxdata).to.deep.equal({
@@ -497,6 +526,19 @@ describe('SolidityCompilation', () => {
     );
 
     await compilation.compile();
+
+    const storageLayout = (
+      compilation.contractCompilerOutput as SolidityOutputContract
+    ).storageLayout;
+    const owner = storageLayout?.storage.find(({ label }) => label === 'owner');
+    expect(owner).to.include({
+      contract: 'Multidrop.sol:Multidrop',
+      label: 'owner',
+      offset: 0,
+      slot: '0',
+      type: 't_address',
+    });
+
     await compilation.generateCborAuxdataPositions();
 
     // For Solidity 0.4.11, auxdata should be extracted from bytecode directly
@@ -528,6 +570,97 @@ describe('SolidityCompilation', () => {
         /^0x[a-fA-F0-9]+$/,
       );
     }
+  });
+
+  it('recovers a layout through a compile-only adapter and omits ASTs from the auxdata compile', async () => {
+    const compiler: ISolidityCompiler = {
+      async compile(version, input) {
+        return solc.compile(version, input);
+      },
+    };
+    const compilation = new SolidityCompilation(
+      compiler,
+      '0.5.12+commit.7709ece9',
+      basicSolidityInput(),
+      { path: 'Legacy.sol', name: 'Legacy' },
+    );
+    await compilation.compile();
+    expect(
+      (compilation.contractCompilerOutput as SolidityOutputContract)
+        .storageLayout?.storage[0],
+    ).to.include({ label: 'value', slot: '0', type: 't_uint256' });
+    const edited = await compilation.generateEditedContract({
+      version: compilation.compilerVersion,
+      solcJsonInput: compilation.jsonInput,
+      forceEmscripten: false,
+    });
+    expect(edited.sources?.['Legacy.sol']).not.to.have.property('ast');
+    expect(
+      compilation.jsonInput.settings.outputSelection?.['*']?.[''],
+    ).to.deep.equal(['ast']);
+  });
+
+  it('should preserve native storage layouts without invoking recovery', async () => {
+    const nativeLayout: StorageLayout = { storage: [], types: null };
+    const compiler: ISolidityCompiler = {
+      async compile() {
+        return emptySolidityOutput(nativeLayout);
+      },
+    };
+    const compilation = new SolidityCompilation(
+      compiler,
+      '0.5.12+commit.7709ece9',
+      basicSolidityInput(),
+      { path: 'Legacy.sol', name: 'Legacy' },
+    );
+
+    await compilation.compile();
+
+    expect(
+      (compilation.contractCompilerOutput as SolidityOutputContract)
+        .storageLayout,
+    ).to.equal(nativeLayout);
+  });
+
+  it('should leave the layout absent when historical recovery fails', async () => {
+    const compiler: ISolidityCompiler = {
+      async compile() {
+        return emptySolidityOutput();
+      },
+    };
+    const compilation = new SolidityCompilation(
+      compiler,
+      '0.4.11+commit.68ef5810',
+      basicSolidityInput(),
+      { path: 'Legacy.sol', name: 'Legacy' },
+    );
+
+    expect(
+      compilation.jsonInput.settings.outputSelection?.['*']?.[''],
+    ).to.deep.equal(['legacyAST']);
+    await compilation.compile();
+
+    expect(
+      (compilation.contractCompilerOutput as SolidityOutputContract)
+        .storageLayout,
+    ).to.equal(undefined);
+  });
+
+  it('should not request historical ASTs for native layout versions', () => {
+    const compilation = new SolidityCompilation(
+      {
+        async compile() {
+          return emptySolidityOutput();
+        },
+      },
+      '0.5.13+commit.5b0b510c',
+      basicSolidityInput(),
+      { path: 'Legacy.sol', name: 'Legacy' },
+    );
+
+    expect(
+      compilation.jsonInput.settings.outputSelection?.['*']?.[''],
+    ).to.equal(undefined);
   });
 
   it('should output transientStorageLayout for contracts with transient storage variables', async () => {
@@ -674,3 +807,29 @@ contract TransientStorage {
     );
   });
 });
+
+function basicSolidityInput(): SolidityJsonInput {
+  return {
+    language: 'Solidity',
+    sources: { 'Legacy.sol': { content: 'contract Legacy { uint value; }' } },
+    settings: {},
+  };
+}
+
+function emptySolidityOutput(storageLayout?: StorageLayout): SolidityOutput {
+  return {
+    contracts: {
+      'Legacy.sol': {
+        Legacy: {
+          abi: [],
+          ...(storageLayout ? { storageLayout } : {}),
+          evm: {
+            bytecode: { object: '' },
+            deployedBytecode: { object: '' },
+          },
+        },
+      },
+    },
+    sources: { 'Legacy.sol': { id: 0 } },
+  };
+}
