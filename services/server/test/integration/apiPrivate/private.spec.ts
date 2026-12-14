@@ -686,14 +686,21 @@ describe("/private/verify-deprecated", function () {
 });
 
 describe("/private authentication", function () {
+  const chainFixture = new LocalChainFixture();
   const serverFixture = new ServerFixture();
+  const sandbox = Sinon.createSandbox();
+  const makeWorkersWait = hookIntoVerificationWorkerRun(sandbox, serverFixture);
   let httpServer: http.Server;
   let port: number;
 
   // Sends a raw request line. HTTP clients normalize the request target.
-  const request = (requestLine: string, token?: string): Promise<number> =>
+  const request = (
+    requestLine: string,
+    token?: string,
+    requestBody: object = {},
+  ): Promise<number> =>
     new Promise((resolve, reject) => {
-      const body = JSON.stringify({ level: "debug" });
+      const body = JSON.stringify(requestBody);
       const socket = net.connect(port, "127.0.0.1");
       let data = "";
       socket.on("data", (chunk) => (data += chunk));
@@ -714,21 +721,34 @@ describe("/private authentication", function () {
     });
   });
 
+  afterEach(() => {
+    sandbox.restore();
+  });
+
   after(function (done) {
     httpServer.close(done);
   });
 
   it("should accept a request with the private token", async function () {
+    const { resolveWorkers } = makeWorkersWait();
+    await verifyContract(serverFixture, resolveWorkers, chainFixture);
+
     chai
       .expect(
-        await request("POST /private/change-log-level", "sourcify-test-token"),
+        await request("POST /private/replace-contract", "sourcify-test-token", {
+          address: chainFixture.defaultContractAddress,
+          chainId: chainFixture.chainId,
+          transactionHash: chainFixture.defaultContractCreatorTx,
+          forceCompilation: false,
+          forceRPCRequest: true,
+          customReplaceMethod: "replace-creation-information",
+        }),
       )
       .to.equal(StatusCodes.OK);
   });
 
   it("should refuse a request without the private token", async function () {
     for (const path of [
-      "/private/change-log-level",
       "/private/replace-contract",
       "/private/verify-deprecated",
     ]) {
@@ -743,7 +763,6 @@ describe("/private authentication", function () {
 
   it("should refuse a request target that is not in origin form", async function () {
     for (const path of [
-      "/private/change-log-level",
       "/private/replace-contract",
       "/private/verify-deprecated",
     ]) {
