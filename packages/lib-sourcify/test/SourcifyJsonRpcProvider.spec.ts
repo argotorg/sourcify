@@ -5,12 +5,13 @@ import sinon from 'sinon';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { gzipSync } from 'zlib';
-import { FetchResponse, JsonRpcProvider, Network } from 'ethers';
+import fs from 'fs';
+import path from 'path';
+import { FetchRequest, FetchResponse, JsonRpcProvider, Network } from 'ethers';
 import { SourcifyChain } from '../src';
-import {
-  SourcifyJsonRpcProvider,
-  getUrl,
-} from '../src/SourcifyChain/SourcifyJsonRpcProvider';
+import { SourcifyJsonRpcProvider } from '../src/SourcifyChain/SourcifyJsonRpcProvider';
+import * as getUrlModule from '../src/SourcifyChain/getUrl';
+import * as getUrlBrowserModule from '../src/SourcifyChain/getUrl-browser';
 import { isAuthFailure } from '../src/SourcifyChain/rpcErrors';
 
 chai.use(chaiAsPromised);
@@ -129,8 +130,74 @@ describe('SourcifyJsonRpcProvider', () => {
     expect(await createProvider().send('test_method', [])).to.equal('0x1');
   });
 
-  it('should read the body with its own getUrl function', () => {
-    expect(createProvider()._getConnection().getUrlFunc).to.equal(getUrl);
+  it('should read the body with its own getUrl function under Node.js', () => {
+    expect(getUrlModule.getUrl).to.be.a('function');
+    expect(createProvider()._getConnection().getUrlFunc).to.equal(
+      getUrlModule.getUrl,
+    );
+  });
+
+  describe('in a browser', () => {
+    it('should keep the getUrl function of ethers', async () => {
+      // A browser bundle gets `getUrl-browser.ts` in the place of `getUrl.ts`
+      expect(getUrlBrowserModule.getUrl).to.equal(undefined);
+      sandbox.stub(getUrlModule, 'getUrl').value(getUrlBrowserModule.getUrl);
+      handler = ({ id }, res) => res.end(rpcResult(id, { text: 'ä✓😀' }));
+      const provider = createProvider();
+
+      expect(provider._getConnection().getUrlFunc).to.equal(
+        new FetchRequest(url).getUrlFunc,
+      );
+      expect(await provider.send('test_method', [])).to.deep.equal({
+        text: 'ä✓😀',
+      });
+    });
+
+    it('should map getUrl to its browser variant in package.json', () => {
+      const root = path.join(__dirname, '..');
+      const { browser } = JSON.parse(
+        fs.readFileSync(path.join(root, 'package.json'), 'utf8'),
+      );
+      const toSource = (file: string, build: string) =>
+        path
+          .join(root, file.replace(`./build/${build}/`, 'src/'))
+          .replace(/\.js$/, '.ts');
+
+      // One entry for each build, because the paths are those of the built files
+      expect(browser).to.have.all.keys(
+        './build/main/SourcifyChain/getUrl.js',
+        './build/module/SourcifyChain/getUrl.js',
+      );
+      for (const build of ['main', 'module']) {
+        const from = `./build/${build}/SourcifyChain/getUrl.js`;
+        expect(browser[from]).to.equal(
+          `./build/${build}/SourcifyChain/getUrl-browser.js`,
+        );
+        expect(toSource(from, build)).to.equal(
+          require.resolve('../src/SourcifyChain/getUrl'),
+        );
+        expect(toSource(browser[from], build)).to.equal(
+          require.resolve('../src/SourcifyChain/getUrl-browser'),
+        );
+      }
+    });
+
+    it('should not import a Node.js built-in outside of getUrl.ts', () => {
+      // A named import from a Node.js built-in stops a browser build (Vite, Rollup)
+      const dir = path.join(__dirname, '..', 'src', 'SourcifyChain');
+      const builtins = /from '(node:)?(http|https|zlib|net|tls|fs|stream)'/;
+      const files = fs
+        .readdirSync(dir)
+        .filter((file) => file.endsWith('.ts') && file !== 'getUrl.ts');
+
+      expect(files).to.include('getUrl-browser.ts');
+      for (const file of files) {
+        expect(fs.readFileSync(path.join(dir, file), 'utf8')).to.not.match(
+          builtins,
+          file,
+        );
+      }
+    });
   });
 
   it('should read a gzip response', async () => {
@@ -142,6 +209,26 @@ describe('SourcifyJsonRpcProvider', () => {
     expect(await createProvider().send('test_method', [])).to.deep.equal({
       text: 'ä✓😀',
     });
+  });
+
+  it('should not put the request headers into the error of a bad gzip response', async () => {
+    handler = (_rpcRequest, res) => {
+      res.writeHead(200, { 'content-encoding': 'gzip' });
+      res.end('this is not gzip');
+    };
+    const request = new FetchRequest(url);
+    request.setHeader('x-api-key', 'secret-header-value');
+    const provider = new SourcifyJsonRpcProvider(request, network, {
+      staticNetwork: network,
+    });
+    providers.push(provider);
+
+    const error = await provider.send('test_method', []).catch((e) => e);
+    expect(error.code).to.equal('SERVER_ERROR');
+    expect(error.shortMessage).to.equal('bad response data');
+    expect(error.info.error.code).to.equal('Z_DATA_ERROR');
+    expect(error.message).to.not.include('secret-header-value');
+    expect(error.info).to.not.have.property('response');
   });
 
   it('should throw the JSON-RPC error of the response', async () => {
