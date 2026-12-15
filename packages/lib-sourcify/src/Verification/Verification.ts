@@ -953,6 +953,10 @@ export class Verification {
               linkReferences: (contractCompilerOutput as SolidityOutputContract)
                 ?.evm?.deployedBytecode?.linkReferences,
             },
+            methodIdentifiers: (
+              contractCompilerOutput as
+                SolidityOutputContract | VyperOutputContract
+            )?.evm?.methodIdentifiers,
           },
         },
         runtimeBytecode: recompiledRuntimeBytecode,
