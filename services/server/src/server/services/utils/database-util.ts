@@ -97,7 +97,9 @@ export namespace Tables {
       userdoc: Nullable<Userdoc> | Record<string, never>;
       devdoc: Nullable<Devdoc> | Record<string, never>;
       storageLayout: Nullable<StorageLayout | VyperStorageLayout>;
-      transientStorageLayout: Nullable<TransientStorageLayout>;
+      transientStorageLayout: Nullable<
+        TransientStorageLayout | VyperStorageLayout
+      >;
       sources: Nullable<CompilationArtifactsSources>;
     };
     compiler_settings: Omit<
@@ -925,9 +927,7 @@ export async function getDatabaseColumnsFromVerification(
       (compilerOutput as SolidityOutputContract)?.storageLayout ||
       (compilerOutput as VyperOutputContract)?.layout?.storage_layout ||
       null,
-    transientStorageLayout:
-      (compilerOutput as SolidityOutputContract)?.transientStorageLayout ||
-      null,
+    transientStorageLayout: compilerOutput?.transientStorageLayout ?? null,
     sources: verification.compilation.compilerOutput?.sources || null,
   };
   const creationCodeArtifacts = {
