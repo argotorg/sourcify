@@ -19,6 +19,8 @@
  *     in `compiled_contracts_signatures` (the shared `signatures` row stays)
  * Events and errors are not touched.
  *
+ * Limit: the call guard exists since solc 0.4.20. Older libraries are not found.
+ *
  * Safety checks, a compilation is skipped (never written) when:
  *   - the compilation fails or the contract is not in the output
  *   - a selector of methodIdentifiers is not in the runtime code
@@ -26,8 +28,14 @@
  *   - methodIdentifiers is empty but functions are stored (needs a manual look)
  *
  * The script is idempotent: inserts use ON CONFLICT DO NOTHING and deletes only
- * remove links that are still wrong. Run it again after a crash, or with
- * --start-after=<last compilation id in the log>.
+ * remove links that are still wrong. A full new run is always safe. To resume:
+ *   - from the database: --start-after=<resumeAfter of the last "Progress" log>.
+ *     resumeAfter is the highest id up to which every compilation has finished.
+ *   - from a file or the database: --skip-report=<report of the earlier run>
+ *     skips the compilations that the earlier run finished.
+ * If a write fails, the compilation gets the status "apply_failed" and the run
+ * continues. On Ctrl+C the script finishes the running compilations, closes the
+ * output files and stops.
  *
  * Input, one of:
  *   - the database in ../.env (default). Libraries are found with the index on
@@ -43,6 +51,7 @@
  *   Without --apply the script does not write to the database.
  *
  * Run from the monorepo after `npx lerna run build`: it uses @ethereum-sourcify/compilers.
+ * The compilers are downloaded to --solc-repo and --soljson-repo when missing.
  *
  * Environment Variables Required (not with --input, unless --apply):
  *   - POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD
@@ -84,7 +93,11 @@ program
   .option("--limit <n>", "stop after this many compilations")
   .option(
     "--start-after <id>",
-    "skip compilation ids up to and including this one",
+    "database input only: skip compilation ids up to and including this one",
+  )
+  .option(
+    "--skip-report <file>",
+    "skip the compilations that are in this report of an earlier run",
   )
   .option(
     "--solc-repo <dir>",
@@ -99,11 +112,33 @@ program
   .option("--compile-timeout-ms <n>", "timeout of one compilation", "300000")
   .parse();
 const opts = program.opts();
-const concurrency = parseInt(opts.concurrency);
-const limit = opts.limit ? parseInt(opts.limit) : Infinity;
+
+const positiveInt = (name, value) => {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1) {
+    console.error(`--${name} must be a positive integer, got ${value}`);
+    process.exit(1);
+  }
+  return n;
+};
+const concurrency = positiveInt("concurrency", opts.concurrency);
+const batchSize = positiveInt("batch-size", opts.batchSize);
+const compileTimeoutMs = positiveInt(
+  "compile-timeout-ms",
+  opts.compileTimeoutMs,
+);
+const limit = opts.limit ? positiveInt("limit", opts.limit) : Infinity;
+if (opts.startAfter && opts.input) {
+  // A file is not sorted by id, so "after" has no meaning there
+  console.error(
+    "--start-after works only with database input, use --skip-report",
+  );
+  process.exit(1);
+}
 
 const schema = process.env.POSTGRES_SCHEMA || "public";
 const CALL_GUARD = "73" + "00".repeat(20) + "30";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 let pool = null;
 const getPool = () => {
@@ -132,15 +167,16 @@ async function* readFromFile(file) {
   }
 }
 
-async function* readFromDatabase(batchSize) {
+async function* readFromDatabase(batchSize, startAfter) {
   const db = getPool();
   const lo = Buffer.from(CALL_GUARD, "hex");
   const hi = Buffer.from("73" + "00".repeat(20) + "31", "hex");
   const { rows: idRows } = await db.query(
     `SELECT compilation_id FROM ${schema}.compiled_contracts_runtime_code_prefixes
      WHERE runtime_code_prefix >= $1 AND runtime_code_prefix < $2
+       AND compilation_id > $3
      ORDER BY compilation_id`,
-    [lo, hi],
+    [lo, hi, startAfter || "00000000-0000-0000-0000-000000000000"],
   );
   const ids = idRows.map((r) => r.compilation_id);
   logger.info("Found library compilations", { count: ids.length });
@@ -216,6 +252,9 @@ async function computeChanges(c) {
     version: c.version,
     fullyQualifiedName: c.fullyQualifiedName,
   };
+  if (!UUID.test(c.id)) {
+    return { ...base, status: "skipped_invalid_id" };
+  }
   if (c.compiler !== "solc" || c.language?.toLowerCase() !== "solidity") {
     return { ...base, status: "skipped_not_solc" };
   }
@@ -234,7 +273,9 @@ async function computeChanges(c) {
     ),
     settings: {
       ...settings,
-      outputSelection: { [path]: { [name]: ["evm.methodIdentifiers"] } },
+      // A selection of only the target file makes solc fail on some projects
+      // with import cycles ("Undeclared identifier"). The wildcard costs ~2%.
+      outputSelection: { "*": { "*": ["evm.methodIdentifiers"] } },
     },
   };
 
@@ -246,28 +287,23 @@ async function computeChanges(c) {
       c.version,
       input,
       false,
-      parseInt(opts.compileTimeoutMs),
+      compileTimeoutMs,
     );
   } catch (e) {
+    // useSolidityCompiler throws a CompilerError with the solc errors in e.errors
+    const details = (e.errors || [])
+      .filter((err) => err.severity === "error")
+      .map((err) => err.formattedMessage || err.message);
     return {
       ...base,
       status: "compile_failed",
-      error: String(e.message || e).slice(0, 500),
+      error: [String(e.message || e), ...details].join("\n").slice(0, 1000),
     };
   }
-  const errors = (output.errors || []).filter((e) => e.severity === "error");
   const methodIdentifiers =
     output.contracts?.[path]?.[name]?.evm?.methodIdentifiers;
   if (!methodIdentifiers) {
-    return {
-      ...base,
-      status: "no_method_identifiers",
-      error:
-        errors
-          .map((e) => e.formattedMessage || e.message)
-          .join("\n")
-          .slice(0, 500) || undefined,
-    };
+    return { ...base, status: "no_method_identifiers" };
   }
 
   const code = Buffer.from(c.runtimeCode, "hex");
@@ -320,8 +356,12 @@ async function computeChanges(c) {
 const sqlBytea = (hex) => `'\\x${hex}'::bytea`;
 const sqlText = (s) => `'${s.replace(/'/g, "''")}'`;
 
+// A source path is user input: a line break would end the SQL comment
+const sqlComment = (s) => s.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, "?");
+
 function toSql(r) {
-  const out = [`-- ${r.id} ${r.fullyQualifiedName}`];
+  // r.id is checked against UUID in computeChanges
+  const out = [`-- ${r.id} ${sqlComment(r.fullyQualifiedName)}`];
   if (r.add.length) {
     out.push(
       `INSERT INTO ${schema}.signatures (signature_hash_32, signature) VALUES\n` +
@@ -376,7 +416,8 @@ async function apply(r) {
     }
     await client.query("COMMIT");
   } catch (e) {
-    await client.query("ROLLBACK");
+    // A failed ROLLBACK must not hide the first error
+    await client.query("ROLLBACK").catch(() => {});
     throw e;
   } finally {
     client.release();
@@ -385,10 +426,29 @@ async function apply(r) {
 
 // ---------- main ----------
 
+let stopRequested = false;
+const requestStop = (signal) => {
+  if (stopRequested) return;
+  stopRequested = true;
+  logger.info(`Received ${signal}. Finishing the running compilations...`);
+};
+process.on("SIGINT", () => requestStop("SIGINT"));
+process.on("SIGTERM", () => requestStop("SIGTERM"));
+
+async function readSkipIds(file) {
+  const ids = new Set();
+  for await (const r of readFromFile(file)) ids.add(r.id);
+  logger.info("Skipping compilations of an earlier report", {
+    count: ids.size,
+  });
+  return ids;
+}
+
 async function main() {
+  const skip = opts.skipReport ? await readSkipIds(opts.skipReport) : new Set();
   const source = opts.input
     ? readFromFile(opts.input)
-    : readFromDatabase(parseInt(opts.batchSize));
+    : readFromDatabase(batchSize, opts.startAfter);
   const report = opts.report ? fs.createWriteStream(opts.report) : null;
   const sqlOut = opts.sqlOut ? fs.createWriteStream(opts.sqlOut) : null;
   if (sqlOut)
@@ -402,18 +462,46 @@ async function main() {
   let seen = 0;
   const running = new Set();
 
+  // The safe resume point: every compilation up to it has finished. Only
+  // meaningful for database input, which is sorted by id.
+  const started = [];
+  const finished = new Set();
+  let resumeAfter = opts.startAfter || null;
+  const advanceResumePoint = () => {
+    while (started.length && finished.has(started[0])) {
+      resumeAfter = started.shift();
+      finished.delete(resumeAfter);
+    }
+  };
+
+  // handle() never rejects: every outcome is a status in the report
   const handle = async (c) => {
-    const r = await computeChanges(c);
+    let r;
+    try {
+      r = await computeChanges(c);
+      if (r.status === "changed") {
+        if (opts.apply) await apply(r);
+        // Count and write only after a successful apply
+        added += r.add.length;
+        removed += r.remove.length;
+        if (sqlOut) sqlOut.write(toSql(r) + "\n\n");
+      }
+    } catch (e) {
+      r = {
+        id: c.id,
+        fullyQualifiedName: c.fullyQualifiedName,
+        status: r?.status === "changed" ? "apply_failed" : "failed",
+        error: String(e?.message || e).slice(0, 1000),
+      };
+    }
     counts[r.status] = (counts[r.status] || 0) + 1;
-    if (r.status === "changed") {
-      added += r.add.length;
-      removed += r.remove.length;
-      if (sqlOut) sqlOut.write(toSql(r) + "\n\n");
-      if (opts.apply) await apply(r);
-    } else if (
-      !["unchanged", "skipped_not_solc", "skipped_not_library"].includes(
-        r.status,
-      )
+    if (
+      ![
+        "changed",
+        "unchanged",
+        "skipped_not_solc",
+        "skipped_not_library",
+      ].includes(r.status)
     ) {
       logger.warn("Compilation skipped", {
         id: r.id,
@@ -425,32 +513,47 @@ async function main() {
   };
 
   const handled = new Set();
-  for await (const c of source) {
-    if (opts.startAfter && c.id <= opts.startAfter) continue;
-    // An export (for example from a BigQuery mirror) can repeat a compilation
-    if (handled.has(c.id)) continue;
-    handled.add(c.id);
-    if (seen >= limit) break;
-    seen++;
-    const p = handle(c).finally(() => running.delete(p));
-    running.add(p);
-    if (running.size >= concurrency) await Promise.race(running);
-    if (seen % 100 === 0)
-      logger.info("Progress", { seen, lastId: c.id, counts });
+  try {
+    for await (const c of source) {
+      if (stopRequested) break;
+      if (skip.has(c.id)) continue;
+      // An export (for example from a BigQuery mirror) can repeat a compilation
+      if (handled.has(c.id)) continue;
+      handled.add(c.id);
+      if (seen >= limit) break;
+      seen++;
+      started.push(c.id);
+      const p = handle(c).finally(() => {
+        running.delete(p);
+        finished.add(c.id);
+        advanceResumePoint();
+      });
+      running.add(p);
+      if (running.size >= concurrency) await Promise.race(running);
+      if (seen % 100 === 0)
+        logger.info("Progress", {
+          seen,
+          resumeAfter: opts.input ? undefined : resumeAfter,
+          counts,
+        });
+    }
+  } finally {
+    // Also when reading the input fails: finish what runs, close the files
+    await Promise.all(running);
+    if (sqlOut) {
+      // Each compilation's statements are complete, so COMMIT is safe here
+      sqlOut.write("COMMIT;\n");
+      await new Promise((res) => sqlOut.end(res));
+    }
+    if (report) await new Promise((res) => report.end(res));
   }
-  await Promise.all(running);
-
-  if (sqlOut) {
-    sqlOut.write("COMMIT;\n");
-    await new Promise((res) => sqlOut.end(res));
-  }
-  if (report) await new Promise((res) => report.end(res));
-  logger.info("Done", {
+  logger.info(stopRequested ? "Stopped" : "Done", {
     seen,
     counts,
     linksAdded: added,
     linksRemoved: removed,
     applied: opts.apply,
+    resumeAfter: opts.input ? undefined : resumeAfter,
   });
 }
 
