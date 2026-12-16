@@ -1,7 +1,6 @@
-import type { EthersError } from 'ethers';
+import type { EthersError, JsonRpcProvider } from 'ethers';
 import {
   FetchRequest,
-  JsonRpcProvider,
   Network,
   TransactionReceipt,
   TransactionResponse,
@@ -10,6 +9,7 @@ import {
 } from 'ethers';
 import { logDebug, logInfo, logWarn } from '../logger';
 import { getHttpStatus, isAuthFailure, summarizeRpcError } from './rpcErrors';
+import { SourcifyJsonRpcProvider } from './SourcifyJsonRpcProvider';
 import type {
   CallFrame,
   FactoryCreationData,
@@ -129,7 +129,7 @@ export class SourcifyChain {
       if (typeof rpc === 'string') {
         if (rpc.startsWith('http')) {
           // Use staticNetwork to avoid sending unnecessary eth_chainId requests
-          provider = new JsonRpcProvider(rpc, ethersNetwork, {
+          provider = new SourcifyJsonRpcProvider(rpc, ethersNetwork, {
             staticNetwork: ethersNetwork,
           });
         } else {
@@ -139,7 +139,7 @@ export class SourcifyChain {
         // else: rpc is of type FetchRequestRPC
         // Build ethers.js FetchRequest object for custom rpcs with auth headers
         const ethersFetchReq = createFetchRequest(rpc);
-        provider = new JsonRpcProvider(ethersFetchReq, ethersNetwork, {
+        provider = new SourcifyJsonRpcProvider(ethersFetchReq, ethersNetwork, {
           staticNetwork: ethersNetwork,
         });
       }
