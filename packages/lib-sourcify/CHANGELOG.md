@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## @ethereum-sourcify/lib-sourcify@4.0.0 - 2026-12-17
+
+- Store the compiler's exact metadata text (#3108)
+- feat(vyper): store transient storage layouts (#2881)
+- fix(lib-sourcify): do not run out of heap on a large RPC response (#3122)
+- Find metadata variations in the compiler's own text (#3110)
+- Update dependencies
+
 ## @ethereum-sourcify/lib-sourcify@3.8.3 - 2026-12-03
 
 - fix(lib-sourcify): prevent prototype pollution in library conversion (#3096)
