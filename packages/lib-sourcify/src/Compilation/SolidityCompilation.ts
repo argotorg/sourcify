@@ -284,8 +284,10 @@ export class SolidityCompilation extends AbstractCompilation {
     const contract =
       await this.compileAndReturnCompilationTarget(forceEmscripten);
     if (contract.metadata) {
+      this._metadataText = contract.metadata;
       this._metadata = JSON.parse(contract.metadata.trim());
     } else {
+      this._metadataText = undefined;
       this._metadata = undefined;
     }
     // solc-js writes a different `linkReferences` format for solc < 0.4.10

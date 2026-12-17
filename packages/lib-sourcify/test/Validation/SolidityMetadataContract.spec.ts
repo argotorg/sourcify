@@ -4,6 +4,8 @@ import {
   FETCH_MISSING_DEADLINE_MS,
   SolidityMetadataContract,
 } from '../../src/Validation/SolidityMetadataContract';
+import { SolidityCompilation } from '../../src/Compilation/SolidityCompilation';
+import { solc } from '../utils';
 import { id as keccak256str } from 'ethers';
 import nock from 'nock';
 import type { ISolidityCompiler } from '../../src/Compilation/CompilationTypes';
@@ -628,6 +630,238 @@ describe('SolidityMetadataContract', () => {
       await expect(
         contract.tryToFindPerfectMetadata(runtimeBytecode),
       ).to.eventually.equal(false);
+    });
+
+    describe('with real compilations', () => {
+      const VERSIONS = {
+        '0.4.26': '0.4.26+commit.4563c3fc',
+        '0.5.17': '0.5.17+commit.d19bba13',
+        '0.8.4': '0.8.4+commit.c7e474f2',
+        '0.8.26': '0.8.26+commit.8a97fa7a',
+      };
+
+      const compile = async (
+        version: string,
+        sources: Record<string, string>,
+        target: { name: string; path: string },
+        useLiteralContent: boolean,
+      ) => {
+        const compilation = new SolidityCompilation(
+          solc,
+          version,
+          {
+            language: 'Solidity',
+            sources: Object.fromEntries(
+              Object.entries(sources).map(([path, content]) => [
+                path,
+                { content },
+              ]),
+            ),
+            settings: {
+              optimizer: { enabled: false, runs: 200 },
+              outputSelection: {},
+              ...(useLiteralContent ? { metadata: { useLiteralContent } } : {}),
+            },
+          },
+          target,
+        );
+        await compilation.compile();
+        return compilation;
+      };
+
+      // The deployed contract was compiled from the sources with CRLF line
+      // endings. The user submits the LF sources with the metadata of the LF
+      // compilation.
+      const findCrlfVariation = async (
+        version: string,
+        lfSources: Record<string, string>,
+        target: { name: string; path: string },
+        {
+          useLiteralContent = false,
+          withMetadataText = true,
+        }: { useLiteralContent?: boolean; withMetadataText?: boolean } = {},
+      ) => {
+        const crlfSources = Object.fromEntries(
+          Object.entries(lfSources).map(([path, content]) => [
+            path,
+            content.replace(/\n/g, '\r\n'),
+          ]),
+        );
+        const deployed = await compile(
+          version,
+          crlfSources,
+          target,
+          useLiteralContent,
+        );
+        const submitted = await compile(
+          version,
+          lfSources,
+          target,
+          useLiteralContent,
+        );
+        const contract = new SolidityMetadataContract(
+          submitted.metadata!,
+          Object.entries(lfSources).map(([path, content]) => ({
+            path,
+            content,
+          })),
+          withMetadataText ? submitted.metadataText : undefined,
+        );
+        const found = await contract.tryToFindPerfectMetadata(
+          deployed.runtimeBytecode,
+        );
+        return { found, contract, deployed, crlfSources };
+      };
+
+      const expectCrlfVariationFound = async (
+        version: string,
+        lfSources: Record<string, string>,
+        target: { name: string; path: string },
+        useLiteralContent = false,
+      ) => {
+        const { found, contract, deployed, crlfSources } =
+          await findCrlfVariation(version, lfSources, target, {
+            useLiteralContent,
+          });
+        expect(found).to.equal(true);
+        // The new text is byte for byte the text that solc wrote for the
+        // deployed contract
+        expect(contract.metadataText).to.equal(deployed.metadataText);
+        expect(contract.metadata).to.deep.equal(deployed.metadata);
+        for (const path of Object.keys(lfSources)) {
+          expect(contract.foundSources[path]).to.equal(crlfSources[path]);
+        }
+      };
+
+      const cafe = {
+        'Cafe.sol': [
+          '// SPDX-License-Identifier: MIT',
+          'pragma solidity >=0.4.0;',
+          '/// @notice It’s café time \u{1F600}',
+          'contract Cafe {',
+          '  /// @notice It’s café time',
+          '  function f() external pure returns (uint256) { return 1; }',
+          '}',
+          '',
+        ].join('\n'),
+      };
+      const cafeTarget = { name: 'Cafe', path: 'Cafe.sol' };
+
+      // DOMAIN_SEPARATOR() comes before allowance() in byte order, but after
+      // it in a case-insensitive order.
+      const permit = {
+        'Permit.sol': [
+          'pragma solidity >=0.6.0;',
+          'contract Permit {',
+          '  /// @notice the separator',
+          '  function DOMAIN_SEPARATOR() external pure returns (bytes32) { return 0; }',
+          '  /// @notice the allowance',
+          '  function allowance() external pure returns (uint256) { return 1; }',
+          '}',
+          '',
+        ].join('\n'),
+      };
+      const permitTarget = { name: 'Permit', path: 'Permit.sol' };
+
+      for (const version of [VERSIONS['0.8.4'], VERSIONS['0.8.26']]) {
+        it(`should find the variation with non-ASCII NatSpec (${version}, ipfs)`, async () => {
+          await expectCrlfVariationFound(version, cafe, cafeTarget);
+        });
+      }
+
+      it('should find the variation with non-ASCII NatSpec (0.5.17, bzzr1)', async () => {
+        await expectCrlfVariationFound(VERSIONS['0.5.17'], cafe, cafeTarget);
+      });
+
+      it('should find the variation with non-ASCII NatSpec (0.4.26, bzzr0)', async () => {
+        await expectCrlfVariationFound(VERSIONS['0.4.26'], cafe, cafeTarget);
+      });
+
+      it('should find the variation with a source larger than 4096 bytes (0.4.26, bzzr0)', async () => {
+        await expectCrlfVariationFound(
+          VERSIONS['0.4.26'],
+          {
+            'Big.sol':
+              'pragma solidity >=0.4.0;\n// ' +
+              'x'.repeat(5000) +
+              '\ncontract Big {\n  function f() external pure returns (uint256) { return 1; }\n}\n',
+          },
+          { name: 'Big', path: 'Big.sol' },
+        );
+      });
+
+      it('should find the variation with DEL in the NatSpec (0.8.26)', async () => {
+        await expectCrlfVariationFound(
+          VERSIONS['0.8.26'],
+          {
+            'Del.sol':
+              'pragma solidity >=0.5.0;\ncontract Del {\n  /// @notice a\x7fb\n  function f() external pure returns (uint256) { return 1; }\n}\n',
+          },
+          { name: 'Del', path: 'Del.sol' },
+        );
+      });
+
+      it('should find the variation with mixed-case method names', async () => {
+        await expectCrlfVariationFound(VERSIONS['0.8.4'], permit, permitTarget);
+      });
+
+      it('should find the variation with several files and mixed-case paths', async () => {
+        await expectCrlfVariationFound(
+          VERSIONS['0.8.26'],
+          {
+            'src/Token.sol':
+              'pragma solidity >=0.5.0;\nimport "./interfaces/IToken.sol";\ncontract Token {\n  IToken t;\n  function g() external pure returns (uint256) { return 1; }\n}\n',
+            'src/interfaces/IToken.sol':
+              'pragma solidity >=0.5.0;\ninterface IToken {\n  function g() external pure returns (uint256);\n}\n',
+          },
+          { name: 'Token', path: 'src/Token.sol' },
+        );
+      });
+
+      it('should find the variation when two files have the same content', async () => {
+        const library =
+          'pragma solidity >=0.5.0;\nlibrary L {\n  function one() internal pure returns (uint256) { return 1; }\n}\n';
+        await expectCrlfVariationFound(
+          VERSIONS['0.8.4'],
+          {
+            'Main.sol':
+              'pragma solidity >=0.5.0;\nimport {L} from "./A.sol";\nimport {L as L2} from "./B.sol";\ncontract Main {\n  function f() external pure returns (uint256) { return L.one() + L2.one(); }\n}\n',
+            'A.sol': library,
+            'B.sol': library,
+          },
+          { name: 'Main', path: 'Main.sol' },
+        );
+      });
+
+      for (const version of [VERSIONS['0.8.4'], VERSIONS['0.8.26']]) {
+        it(`should find the variation with the source content in the metadata (${version})`, async () => {
+          await expectCrlfVariationFound(
+            version,
+            {
+              'N.sol':
+                'pragma solidity >=0.5.0;\n/* tab\there "quote" back\\slash \x0c \x1b \x01 café \u{1F600} \x7f */\ncontract N {\n  function f() external pure returns (uint256) { return 1; }\n}\n',
+            },
+            { name: 'N', path: 'N.sol' },
+            true,
+          );
+        });
+      }
+
+      // Callers that do not have the compiler's text get a rebuilt text
+      it('should find the variation without the metadata text', async () => {
+        for (const [sources, target] of [
+          [permit, permitTarget],
+          [cafe, cafeTarget],
+        ] as const) {
+          const { found } = await findCrlfVariation(
+            VERSIONS['0.8.4'],
+            sources,
+            target,
+            { withMetadataText: false },
+          );
+          expect(found).to.equal(true);
+        }
+      });
     });
   });
 

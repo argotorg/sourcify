@@ -206,46 +206,6 @@ paths:
     $ref: "apiv2.yaml#/paths/~1v2~1contract~1all-chains~1{address}"
   /v2/contracts/{chainId}:
     $ref: "apiv2.yaml#/paths/~1v2~1contracts~1{chainId}"
-  /private/change-log-level:
-    post:
-      summary: Change the logging level of the application
-      description: Allows changing the logging level dynamically at runtime for the application. Requires Basic Authentication.
-      tags:
-        - Private
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - level
-              properties:
-                level:
-                  type: string
-                  description: The new logging level to set.
-                  enum: [error, warn, info, debug, silly]
-            examples:
-              change to debug:
-                value:
-                  level: "debug"
-              change to info:
-                value:
-                  level: "info"
-      responses:
-        "200":
-          description: The logging level was successfully changed.
-          content:
-            text/plain:
-              schema:
-                type: string
-                example: "Logging level changed to: debug"
-        "400":
-          description: Bad request (e.g., invalid logging level provided).
-        "401":
-          description: Unauthorized (missing or invalid Basic Authentication credentials).
 
 components:
   securitySchemes:

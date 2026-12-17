@@ -18,6 +18,8 @@ import type {
 } from '@ethereum-sourcify/compilers-types';
 import chaiAsPromised from 'chai-as-promised';
 import { keccak256, toUtf8Bytes } from 'ethers';
+import { AuxdataStyle, decode } from '@ethereum-sourcify/bytecode-utils';
+import { ipfsHash } from '../../src/Validation/hashFunctions/ipfsHash';
 
 use(chaiAsPromised);
 
@@ -623,5 +625,52 @@ contract TransientStorage {
 
     expect(compilation.runtimeBytecodeCborAuxdata).to.deep.equal({});
     expect(compilation.creationBytecodeCborAuxdata).to.deep.equal({});
+  });
+
+  it('should keep the exact metadata text that the compiler hashed into the bytecode', async () => {
+    // The NatSpec comment has non-ASCII characters (’ and é). solc escapes them
+    // as \uXXXX in the metadata string, JSON.stringify writes them raw.
+    const solcJsonInput: SolidityJsonInput = {
+      language: 'Solidity',
+      sources: {
+        'Cafe.sol': {
+          content: [
+            '// SPDX-License-Identifier: MIT',
+            'pragma solidity ^0.8.0;',
+            '/// @notice It’s café time',
+            'contract Cafe {',
+            '  function f() external pure returns (uint256) { return 1; }',
+            '}',
+          ].join('\n'),
+        },
+      },
+      settings: {
+        optimizer: { enabled: false, runs: 200 },
+        outputSelection: {},
+      },
+    };
+
+    const compilation = new SolidityCompilation(
+      solc,
+      '0.8.4+commit.c7e474f2',
+      solcJsonInput,
+      { name: 'Cafe', path: 'Cafe.sol' },
+    );
+    await compilation.compile();
+
+    const metadataText = compilation.metadataText as string;
+    expect(metadataText).to.include('\\u2019');
+    expect(JSON.parse(metadataText)).to.deep.equal(compilation.metadata);
+
+    const ipfsInBytecode = decode(
+      compilation.runtimeBytecode,
+      AuxdataStyle.SOLIDITY,
+    ).ipfs;
+    expect(ipfsHash(metadataText)).to.equal(ipfsInBytecode);
+    // A JSON.parse + JSON.stringify round trip loses the escapes, so it gives
+    // a different hash.
+    expect(ipfsHash(JSON.stringify(compilation.metadata))).to.not.equal(
+      ipfsInBytecode,
+    );
   });
 });

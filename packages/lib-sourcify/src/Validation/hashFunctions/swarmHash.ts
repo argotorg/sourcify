@@ -1,4 +1,4 @@
-import { getBytes, keccak256 } from 'ethers';
+import { getBytes, hexlify, keccak256 } from 'ethers';
 
 const CHUNK_SIZE = 4096;
 const SEGMENT_SIZE = 32;
@@ -89,52 +89,57 @@ export function swarmBzzr1Hash(file: string): string {
   return Array.from(chunks[0].address, hexByte).join('');
 }
 
+// solc's bzzr0Hash (the legacy Swarm hash), a port of
+// https://github.com/argotorg/solidity/blob/develop/libsolutil/SwarmHash.cpp
+
+// The size as 8 bytes, lowest byte first. JS bit shifts work on 32 bits (and
+// `x >> 32` is `x >> 0`), so the two 32-bit halves are written separately.
 function toLittleEndian(size: number): Uint8Array {
   const encoded = new Uint8Array(8);
-  for (let i = 0; i < 8; ++i) {
-    encoded[i] = (size >> (8 * i)) & 0xff;
-  }
+  const view = new DataView(encoded.buffer);
+  view.setUint32(0, size >>> 0, true);
+  view.setUint32(4, Math.floor(size / 2 ** 32), true);
   return encoded;
 }
 
-function swarmHashSimple(data: Uint8Array, size: number): string {
-  const combinedData = new Uint8Array([...toLittleEndian(size), ...data]);
-  return keccak256(Buffer.from(combinedData.buffer));
+function swarmHashSimple(data: Uint8Array, size: number): Uint8Array {
+  const combined = new Uint8Array(8 + data.length);
+  combined.set(toLittleEndian(size));
+  combined.set(data, 8);
+  return hash(combined);
 }
 
 function swarmHashIntermediate(
   input: Uint8Array,
   offset: number,
   length: number,
-): string {
-  let ref: Uint8Array;
-  let innerNodes = new Uint8Array();
-
+): Uint8Array {
   if (length <= 0x1000) {
-    ref = input.slice(offset, offset + length);
-  } else {
-    let maxRepresentedSize = 0x1000;
-    while (maxRepresentedSize * (0x1000 / 32) < length) {
-      maxRepresentedSize *= 0x1000 / 32;
-    }
-
-    for (let i = 0; i < length; i += maxRepresentedSize) {
-      const size = Math.min(maxRepresentedSize, length - i);
-      const innerNode = swarmHashIntermediate(input, offset + i, size);
-      innerNodes = new Uint8Array([
-        ...innerNodes,
-        ...new Uint8Array(Buffer.from(innerNode, 'hex')),
-      ]);
-    }
-
-    ref = innerNodes;
+    return swarmHashSimple(input.subarray(offset, offset + length), length);
   }
 
-  return swarmHashSimple(ref, length);
+  let maxRepresentedSize = 0x1000;
+  while (maxRepresentedSize * (0x1000 / 32) < length) {
+    maxRepresentedSize *= 0x1000 / 32;
+  }
+
+  // The 32-byte hashes of the parts, one after the other
+  const innerNodes = new Uint8Array(
+    Math.ceil(length / maxRepresentedSize) * SEGMENT_SIZE,
+  );
+  for (let i = 0, j = 0; i < length; i += maxRepresentedSize, j++) {
+    const size = Math.min(maxRepresentedSize, length - i);
+    innerNodes.set(
+      swarmHashIntermediate(input, offset + i, size),
+      j * SEGMENT_SIZE,
+    );
+  }
+
+  return swarmHashSimple(innerNodes, length);
 }
 
+/** The bzzr0 hash of solc <= 0.5.10, as a 0x-prefixed hex string */
 export function swarmBzzr0Hash(file: string): string {
-  const encoder = new TextEncoder();
-  const fileBytes = encoder.encode(file);
-  return swarmHashIntermediate(fileBytes, 0, fileBytes.length);
+  const fileBytes = new TextEncoder().encode(file);
+  return hexlify(swarmHashIntermediate(fileBytes, 0, fileBytes.length));
 }

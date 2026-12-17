@@ -114,7 +114,7 @@ export async function deployFromBytecodeForCreatorTxHash(
 }
 
 // Fetches a finished verification job and fails if it isn't complete.
-async function getFinishedJob(
+export async function getFinishedJob(
   serverFixture: ServerFixture,
   verificationId: string,
 ) {

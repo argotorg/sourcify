@@ -375,14 +375,13 @@ async function fetchFromApi(fetchAddress: string, maskedFetchAddress?: string) {
  * Finds the transaction that created the contract by lower bound binary searching through the blocks.
  * Calls `eth_getCode` on the middle blocks to see if the contract has code. If yes, the contract should be created before this block. If no code, the contract should be created after this block.
  * Once the block is found, searches through all the tx's of the block to see if any of them created this contract.
- *
- * Only supports EOA contract creations (tx.to === null). Tracing every single tx would've been quite expensive.
- *
+ * If no tx with tx.to === null created the contract, traces the block once to find a factory deployment (CREATE/CREATE2 inside a call).
  */
 export async function findContractCreationTxByBinarySearch(
   sourcifyChain: SourcifyChain,
   contractAddress: string,
 ): Promise<string | null> {
+  let binarySearchCount = 0;
   try {
     const currentBlockNumber = await sourcifyChain.getBlockNumber();
     let left = 0;
@@ -393,8 +392,6 @@ export async function findContractCreationTxByBinarySearch(
       contractAddress,
       currentBlockNumber,
     });
-
-    let binarySearchCount = 0;
 
     // Binary search to find the first block where the contract exists
     while (left < right) {
@@ -461,6 +458,8 @@ export async function findContractCreationTxByBinarySearch(
               creationBlock,
               transactionHash: tx.hash,
               chainId: sourcifyChain.chainId,
+              binarySearchCount,
+              foundWith: "receipt",
             },
           );
           return tx.hash;
@@ -469,20 +468,69 @@ export async function findContractCreationTxByBinarySearch(
         continue; // Skip if we can't get receipt
       }
     }
+
+    // A factory can create the contract inside a call. Only the block traces show this.
+    let traceError: string | undefined;
+    if (sourcifyChain.traceSupport && block.prefetchedTransactions.length > 0) {
+      try {
+        const txHash = await findFactoryCreationTxInBlockTraces(
+          sourcifyChain,
+          contractAddress,
+          creationBlock,
+        );
+        if (txHash) {
+          logger.info(
+            "Found contract creation transaction using binary search",
+            {
+              contractAddress,
+              creationBlock,
+              transactionHash: txHash,
+              chainId: sourcifyChain.chainId,
+              binarySearchCount,
+              foundWith: "blockTraces",
+            },
+          );
+          return txHash;
+        }
+      } catch (error: any) {
+        traceError = error.message;
+      }
+    }
+
     logger.info("Could not find creation transaction with binary search", {
       contractAddress,
       creationBlock,
       binarySearchCount,
       chainId: sourcifyChain.chainId,
+      traceSupport: !!sourcifyChain.traceSupport,
+      ...(traceError && { traceError }),
     });
     return null;
   } catch (error: any) {
     logger.warn("Error in binary search for contract creation", {
       contractAddress,
+      chainId: sourcifyChain.chainId,
+      binarySearchCount,
       error: error.message,
     });
     return null;
   }
+}
+
+async function findFactoryCreationTxInBlockTraces(
+  sourcifyChain: SourcifyChain,
+  contractAddress: string,
+  blockNumber: number,
+): Promise<string | null> {
+  const createdAddresses =
+    await sourcifyChain.getCreatedAddressesFromBlockTraces(blockNumber);
+  const address = contractAddress.toLowerCase();
+  for (const [txHash, addresses] of Object.entries(createdAddresses)) {
+    if (addresses.some((created) => created?.toLowerCase() === address)) {
+      return txHash;
+    }
+  }
+  return null;
 }
 
 export async function findContractCreationTxByBinarySearchWithTimeout(

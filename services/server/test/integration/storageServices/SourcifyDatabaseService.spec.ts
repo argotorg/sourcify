@@ -279,6 +279,37 @@ describe("SourcifyDatabaseService", function () {
     expect(parseInt(compilationMetadataResult.rows[0].count)).to.equal(0);
   });
 
+  it("should store the compiler's metadata text unchanged", async () => {
+    const verification = structuredClone(MockVerificationExport);
+    const originalMetadata = verification.compilation.metadata!;
+    verification.compilation.metadata = {
+      ...originalMetadata,
+      output: {
+        ...originalMetadata.output,
+        devdoc: {
+          kind: "dev",
+          methods: {},
+          details: "It\u2019s caf\u00e9 time",
+          version: 1,
+        },
+      },
+    };
+    // solc escapes non-ASCII characters in the metadata string as \uXXXX.
+    // This text is what the compiler hashes into the bytecode.
+    const metadataText = JSON.stringify(verification.compilation.metadata)
+      .replace("\u2019", "\\u2019")
+      .replace("\u00e9", "\\u00e9");
+    verification.compilation.metadataText = metadataText;
+
+    await databaseService.storeVerification(verification);
+
+    const result = await databaseService.database.pool.query(
+      "SELECT metadata::text AS metadata_text FROM compiled_contracts_metadata",
+    );
+    expect(result.rows).to.have.length(1);
+    expect(result.rows[0].metadata_text).to.equal(metadataText);
+  });
+
   it("should log each new match with its matchId after storeVerification", async () => {
     // Cast because winston's overloaded info() confuses sinon's types
     const infoSpy = sandbox.spy(logger, "info") as unknown as sinon.SinonSpy<

@@ -110,7 +110,7 @@ export interface VerificationExport {
       userdoc?: Userdoc;
       devdoc?: Devdoc;
       storageLayout?: StorageLayout | VyperStorageLayout;
-      transientStorageLayout?: TransientStorageLayout;
+      transientStorageLayout?: TransientStorageLayout | VyperStorageLayout;
       evm: {
         bytecode: {
           sourceMap?: string | VyperSourceMap;
@@ -128,6 +128,8 @@ export interface VerificationExport {
     creationBytecodeCborAuxdata?: CompiledContractCborAuxdata;
     immutableReferences?: ImmutableReferences;
     metadata?: Metadata;
+    /** The compiler's own metadata string, see AbstractCompilation.metadataText */
+    metadataText?: string;
     jsonInput: {
       settings: SoliditySettings | VyperSettings | FeSettings;
     };

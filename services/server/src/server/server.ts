@@ -103,7 +103,7 @@ export class Server {
       }
     }
     logger.info("lib-sourcify config", {
-      ipfsGateway: SolidityMetadataContract.getGlobalIpfsGateway(),
+      ipfsGatewayUrl: SolidityMetadataContract.getGlobalIpfsGateway().url,
       rpcTimeout: SourcifyChain.getGlobalRpcTimeout(),
       logLevel: getLibSourcifyLoggerLevel(),
     });

@@ -81,6 +81,16 @@ The structure of the file is as such:
     bytecodeInterval: 5000,
     // Number of retries before giving up getting the contract bytecode.
     bytecodeNumberOfTries: 5,
+    // Time between each trace request in ms (only with MONITOR_FACTORIES=true and an RPC with trace support)
+    traceInterval: 15000,
+    // Number of tries before giving up getting the traces of a block
+    traceNumberOfTries: 5,
+    // Time in ms to wait after a block before its traces are requested. Some RPCs need time until traces are available.
+    traceDelay: 0,
+    // Time in ms to wait before the first retry after a failed start (`eth_blockNumber` failed). The wait doubles after each failed start.
+    startRetryInterval: 60000,
+    // Upper limit in ms for the wait between start retries
+    startRetryMaxInterval: 1800000,
   },
   // Can also pass each chain the same config as above. Non specified fields will be filled with the defaultChainConfig. Non specified chains will use the whole defaultChainConfig.
   chainConfigs: {
