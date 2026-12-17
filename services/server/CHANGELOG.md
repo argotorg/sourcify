@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## sourcify-server@4.5.0 - 2026-12-17
+
+- Find factory deployments in creation tx binary search (#3113)
+- fix(server): skip Routescan chains without API, and retry a failed chain list load (#3109)
+- Store the compiler's exact metadata text (#3108)
+- chore(server): remove the unused ETHERSCAN_API_KEY_BLAST from .env.dev (#3116)
+- fix(server): pass RPC_TIMEOUT to the verification workers (#3121)
+- chore(server): remove the /private/change-log-level endpoint (#3120)
+- feat(vyper): store transient storage layouts (#2881)
+- Update dependencies
+
 ## sourcify-server@4.4.2 - 2026-12-03
 
 - fix(server): authenticate the private API without the OpenAPI validator, and validate HEAD requests as GET
