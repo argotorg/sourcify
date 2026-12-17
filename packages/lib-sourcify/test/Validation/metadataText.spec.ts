@@ -65,6 +65,61 @@ describe('metadataText', () => {
       );
     });
 
+    it('should not change a new value again when it equals the old value of another file', () => {
+      // The new content of A.sol is the old content of B.sol, so the new
+      // keccak256 and URL of A.sol are the old ones of B.sol
+      const a = 'contract A {}\n';
+      const b = 'contract A {}\n\n';
+      const twoSources = {
+        'A.sol': {
+          keccak256: keccak256str(a),
+          urls: [`dweb:/ipfs/${ipfsHash(a)}`],
+          content: a,
+        },
+        'B.sol': {
+          keccak256: keccak256str(b),
+          urls: [`dweb:/ipfs/${ipfsHash(b)}`],
+          content: b,
+        },
+      } as MetadataSourceMap;
+      const result = replaceSourceValuesInMetadataText(
+        JSON.stringify({ sources: twoSources }),
+        twoSources,
+        [
+          { path: 'A.sol', content: a + '\n' },
+          { path: 'B.sol', content: b + '\n' },
+        ],
+        JSON.stringify,
+      );
+      expect(JSON.parse(result as string).sources).to.deep.equal({
+        'A.sol': {
+          keccak256: keccak256str(a + '\n'),
+          urls: [`dweb:/ipfs/${ipfsHash(a + '\n')}`],
+          content: a + '\n',
+        },
+        'B.sol': {
+          keccak256: keccak256str(b + '\n'),
+          urls: [`dweb:/ipfs/${ipfsHash(b + '\n')}`],
+          content: b + '\n',
+        },
+      });
+    });
+
+    it('should not change a URL inside another text', () => {
+      const url = `dweb:/ipfs/${ipfsHash(oldContent)}`;
+      const notice = `{"output":{"userdoc":{"notice":"see \\"${url}\\""}}}`;
+      const result = replaceSourceValuesInMetadataText(
+        text.slice(0, -1) + ',' + notice.slice(1),
+        sources,
+        [{ path: 'A.sol', content: newContent }],
+        JSON.stringify,
+      ) as string;
+      expect(JSON.parse(result).output.userdoc.notice).to.equal(`see "${url}"`);
+      expect(JSON.parse(result).sources['A.sol'].urls).to.deep.equal([
+        `dweb:/ipfs/${ipfsHash(newContent)}`,
+      ]);
+    });
+
     it('should return undefined if a value is not in the text', () => {
       expect(
         replaceSourceValuesInMetadataText(

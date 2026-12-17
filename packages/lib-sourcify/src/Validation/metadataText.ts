@@ -47,6 +47,13 @@ export function toCompilerJsonString(
   return escapeJsonAsCompiler(JSON.stringify(value), compilerVersion);
 }
 
+// The values that replaceSourceValuesInMetadataText can replace: a keccak256,
+// a source URL, or a "content" JSON string (written as an unrolled loop, so
+// that long strings need no backtracking). A match that is not one of the
+// values to replace, e.g. a URL inside a NatSpec text, stays unchanged.
+const SOURCE_VALUE_PATTERN =
+  /"keccak256":"0x[0-9a-fA-F]*"|"(?:dweb:\/ipfs\/|bzz-raw:\/\/|bzzr:\/\/)[^"]*"|"content":"[^"\\]*(?:\\.[^"\\]*)*"/g;
+
 /**
  * Makes the metadata text for a variation of the sources. It replaces only the
  * values that depend on a source's content (keccak256, the dweb:/ipfs/,
@@ -119,12 +126,17 @@ export function replaceSourceValuesInMetadataText(
     }
   }
 
-  let text = metadataText;
-  for (const [from, to] of replacements) {
-    if (!text.includes(from)) {
-      return undefined;
+  // One pass over the text: a replaced value is never searched again, so a
+  // new value that equals another file's old value stays as it is. And the
+  // text is read once, also when it holds the content of many sources.
+  const seen = new Set<string>();
+  const text = metadataText.replace(SOURCE_VALUE_PATTERN, (match) => {
+    const to = replacements.get(match);
+    if (to === undefined) {
+      return match;
     }
-    text = text.split(from).join(to);
-  }
-  return text;
+    seen.add(match);
+    return to;
+  });
+  return seen.size === replacements.size ? text : undefined;
 }
