@@ -22,6 +22,9 @@ API_AUTH_TOKEN=your_bearer_token_here
 # Script configuration
 CONFIG_FILE_PATH=/path/to/your/config.js
 CURRENT_VERIFIED_CONTRACT_PATH=/path/to/counter/directory
+BATCH_SIZE=5
+BATCH_DELAY_SECONDS=2
+ERROR_DELAY_SECONDS=5
 ```
 
 ## Configuration File
@@ -73,7 +76,7 @@ CONFIG_FILE_PATH=./config-replace-creation-information.js npm run massive-replac
 
 1. The script loads the configuration file specified by `CONFIG_FILE_PATH`
 2. It connects to the database using the provided credentials
-3. It runs the configured query to get batches of contracts (200 at a time by default)
+3. It runs the configured query to get batches of contracts (5 at a time by default)
 4. For each contract, it calls the `/private/replace-contract` API endpoint
 5. It tracks progress using a counter file in `CURRENT_VERIFIED_CONTRACT_PATH`
 6. The script continues until no more contracts are found
