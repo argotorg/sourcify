@@ -163,7 +163,8 @@ export async function fetchSourcifyMatches(
 ): Promise<PgSourcifyMatch[] | null> {
   return fetchWithQuery(
     "sourcify_matches",
-    `SELECT * FROM sourcify_matches WHERE id > ${lastValue} ORDER BY id ASC LIMIT ${pageSize}`,
+    // The Dune table has no rows for immutable proxies
+    `SELECT * FROM sourcify_matches WHERE id > ${lastValue} AND verified_contract_id IS NOT NULL ORDER BY id ASC LIMIT ${pageSize}`,
   );
 }
 

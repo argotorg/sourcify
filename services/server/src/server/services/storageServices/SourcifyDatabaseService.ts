@@ -13,6 +13,7 @@ import type { RWStorageService } from "../StorageService";
 import type {
   Field,
   GetSourcifyMatchByChainAddressWithPropertiesResult,
+  GetSourcifyMatchFollowingImmutableProxyResult,
   StoredProperties,
   Tables,
 } from "../utils/database-util";
@@ -31,21 +32,28 @@ import type {
   VerificationJobId,
   Bytes,
   BytesKeccak,
+  BytesSha,
   SimilarityCandidate,
+  StoreImmutableProxyResult,
 } from "../../types";
 import {
   getTotalMatchLevel,
   reduceAccessorStringToProperty,
   toMatchLevel,
 } from "../utils/util";
-import { getAddress } from "ethers";
+import { getAddress, keccak256 } from "ethers";
 import { extractSignaturesFromAbi } from "../utils/signature-util";
 import { ConflictError } from "../../../common/errors";
 import { RWStorageIdentifiers } from "./identifiers";
 import type { DatabaseOptions } from "../utils/Database";
 import type { VerificationErrorCode } from "../../apiv2/errors";
 import { getVerificationErrorMessage } from "../../apiv2/errors";
-import type { VerifyErrorExport } from "../workers/workerTypes";
+import type {
+  ImmutableProxyExport,
+  SimilarityCreationData,
+  VerifyErrorExport,
+} from "../workers/workerTypes";
+import type { ProxyType } from "../utils/proxy-contract-util";
 import type { PoolClient } from "pg";
 
 // A sourcify_matches row that a verification inserted (not updated), plus
@@ -54,6 +62,18 @@ type NewSourcifyMatch = VerifiedContractMinimal &
   Required<Pick<VerifiedContractMinimal, "matchId" | "verifiedAt">> & {
     name: string;
   };
+
+// The deployment data that a stored immutable proxy has of its own
+const PROXY_DEPLOYMENT_COLUMNS: Partial<
+  Record<StoredProperties, keyof GetSourcifyMatchFollowingImmutableProxyResult>
+> = {
+  transaction_hash: "proxy_transaction_hash",
+  block_number: "proxy_block_number",
+  transaction_index: "proxy_transaction_index",
+  deployer: "proxy_deployer",
+  onchain_runtime_code: "proxy_onchain_runtime_code",
+  onchain_creation_code: "proxy_onchain_creation_code",
+};
 
 // "0x" gives an empty Buffer, which is truthy
 function bytesOrNull(str: string | undefined): Bytes | null {
@@ -244,9 +264,14 @@ export class SourcifyDatabaseService
       requestedProperties.push("language");
     }
 
+    // The name of the implementation of an immutable proxy
+    if (!requestedProperties.includes("name")) {
+      requestedProperties.push("name");
+    }
+
     // Retrieve database result
     const sourcifyMatchResult =
-      await this.database.getSourcifyMatchByChainAddressWithProperties(
+      await this.database.getSourcifyMatchFollowingImmutableProxy(
         parseInt(chainId),
         bytesFromString(address),
         requestedProperties,
@@ -266,15 +291,38 @@ export class SourcifyDatabaseService
       };
     }
 
+    const row = sourcifyMatchResult.rows[0];
+    // The requested address is a stored immutable proxy
+    const isImmutableProxy = !!row.proxy_type;
+    // The id is a default field, so only a row with a match has it
+    const hasMatch = !!row.id;
+
+    // A proxy with no verified implementation has only its own deployment data
+    const getValue = (property: StoredProperties) => {
+      if (hasMatch) {
+        return row[property];
+      }
+      const proxyColumn = PROXY_DEPLOYMENT_COLUMNS[property];
+      return proxyColumn ? row[proxyColumn] : undefined;
+    };
+
     // Map the database result to the contract object
     const retrievedContract = Array.from(requestedFields).reduce(
       (verifiedContract, fullField) => {
+        // Replaced below for an immutable proxy
+        if (isImmutableProxy && fullField === "proxyResolution") {
+          return verifiedContract;
+        }
+
         const property = reduceAccessorStringToProperty(
           fullField,
           FIELDS_TO_STORED_PROPERTIES,
         );
 
         const addToContract = (field: string, subField: string, value: any) => {
+          if (value === undefined) {
+            return;
+          }
           if (subField) {
             if (!verifiedContract[field]) {
               verifiedContract[field] = {};
@@ -290,7 +338,7 @@ export class SourcifyDatabaseService
           addToContract(
             field,
             subField,
-            sourcifyMatchResult.rows[0][property as StoredProperties],
+            getValue(property as StoredProperties),
           );
         } else {
           // The whole subobject is requested, e.g. the creationBytecode object
@@ -298,7 +346,7 @@ export class SourcifyDatabaseService
             addToContract(
               fullField,
               subfield,
-              sourcifyMatchResult.rows[0][subproperty as StoredProperties],
+              getValue(subproperty as StoredProperties),
             );
           }
         }
@@ -327,10 +375,30 @@ export class SourcifyDatabaseService
     }
 
     // Only Solidity contracts have metadata.
-    if (metadataRequested) {
-      const language = sourcifyMatchResult.rows[0].language;
+    if (metadataRequested && hasMatch) {
+      const language = row.language;
       if (language?.toLowerCase() !== "solidity") {
         result.metadata = null;
+      }
+    }
+
+    if (isImmutableProxy) {
+      // The contract data above is that of the implementation
+      result.proxyResolution = {
+        isProxy: true,
+        proxyType: row.proxy_type as ProxyType,
+        implementations: [
+          {
+            address: getAddress(row.proxy_implementation_address!),
+            ...(hasMatch && row.name ? { name: row.name } : {}),
+          },
+        ],
+        followed: true,
+      };
+      if (hasMatch) {
+        // The match of the proxy itself
+        result.matchId = row.proxy_match_id || undefined;
+        result.verifiedAt = row.proxy_verified_at || undefined;
       }
     }
 
@@ -501,6 +569,228 @@ export class SourcifyDatabaseService
     await this.database.insertVerificationJobEphemeral({
       id: verificationId,
       ...ephemeral,
+    });
+  }
+
+  // Also returns the verified contract of the implementation, if that is an exact match
+  async storeImmutableProxy(
+    chainId: string,
+    address: string,
+    immutableProxy: ImmutableProxyExport,
+    creationData: SimilarityCreationData,
+  ): Promise<StoreImmutableProxyResult> {
+    await this.init();
+
+    const chain = parseInt(chainId);
+    const addressBytes = bytesFromString(address);
+
+    // The lookup follows a stored proxy, so an address with a match of its own stays a normal contract
+    const ownMatch = await this.database.getSourcifyMatchStatusByChainAddress(
+      chain,
+      addressBytes,
+    );
+    if (ownMatch.rows.length > 0) {
+      return { stored: false };
+    }
+
+    await this.withTransaction(async (poolClient) => {
+      // Two jobs for the same address must not both see no stored proxy
+      await this.database.lockAddressForTransaction(
+        poolClient,
+        chain,
+        addressBytes,
+      );
+      const existingProxy = await this.database.getImmutableProxyByChainAddress(
+        chain,
+        addressBytes,
+        poolClient,
+      );
+      const existingProxyRow = existingProxy.rows[0];
+      const hasCreationData =
+        !!creationData.creationTransactionHash &&
+        !!creationData.creationBytecode;
+      // A stored proxy changes only to get the creation data that it does not have
+      if (
+        existingProxyRow &&
+        (existingProxyRow.transaction_hash || !hasCreationData)
+      ) {
+        return;
+      }
+
+      const runtimeBytecode = bytesFromString(
+        immutableProxy.onchainRuntimeBytecode,
+      );
+      const codeInsertResult = await this.database.insertCode(poolClient, {
+        bytecode_hash_keccak: bytesFromString<BytesKeccak>(
+          keccak256(runtimeBytecode),
+        ),
+        bytecode: runtimeBytecode,
+      });
+      const deploymentInsertResult = hasCreationData
+        ? await this.insertImmutableProxyDeploymentWithCreationData(
+            poolClient,
+            chainId,
+            addressBytes,
+            codeInsertResult.rows[0].bytecode_hash,
+            creationData,
+          )
+        : await this.insertImmutableProxyDeploymentWithoutCreationData(
+            poolClient,
+            chainId,
+            addressBytes,
+            codeInsertResult.rows[0].bytecode_hash,
+          );
+      if (existingProxyRow) {
+        await this.database.updateImmutableProxyDeployment(
+          poolClient,
+          existingProxyRow.id,
+          deploymentInsertResult.rows[0].id,
+        );
+        return;
+      }
+      const proxyInsertResult = await this.database.insertImmutableProxy(
+        poolClient,
+        {
+          deployment_id: deploymentInsertResult.rows[0].id,
+          proxy_type: immutableProxy.proxyType,
+          implementation_address: bytesFromString(
+            immutableProxy.implementationAddress,
+          ),
+        },
+      );
+      await this.database.insertSourcifyMatchForImmutableProxy(poolClient, {
+        immutable_proxy_id: proxyInsertResult.rows[0].id,
+        chain_id: chainId,
+      });
+    });
+
+    logger.info("Stored immutable proxy to SourcifyDatabase", {
+      chainId,
+      address,
+      proxyType: immutableProxy.proxyType,
+      implementationAddress: immutableProxy.implementationAddress,
+    });
+
+    return {
+      stored: true,
+      implementationVerifiedContractId:
+        await this.getExactMatchVerifiedContractId(
+          chainId,
+          immutableProxy.implementationAddress,
+        ),
+    };
+  }
+
+  // Same rule as checkIfAlreadyVerified: a match that is not exact can still improve
+  async getExactMatchVerifiedContractId(
+    chainId: string,
+    address: string,
+  ): Promise<Tables.VerifiedContract["id"] | undefined> {
+    const matchResult =
+      await this.database.getSourcifyMatchStatusByChainAddress(
+        parseInt(chainId),
+        bytesFromString(address),
+      );
+    const match = matchResult.rows[0];
+    const isExactMatch =
+      match?.creation_match === "perfect" && match?.runtime_match === "perfect";
+    return isExactMatch ? match.verified_contract_id : undefined;
+  }
+
+  // false when storeImmutableProxy does not use the creation data
+  async needsImmutableProxyCreationData(
+    chainId: string,
+    address: string,
+  ): Promise<boolean> {
+    await this.init();
+
+    const chain = parseInt(chainId);
+    const addressBytes = bytesFromString(address);
+    const ownMatch = await this.database.getSourcifyMatchStatusByChainAddress(
+      chain,
+      addressBytes,
+    );
+    if (ownMatch.rows.length > 0) {
+      return false;
+    }
+    const existingProxy = await this.database.getImmutableProxyByChainAddress(
+      chain,
+      addressBytes,
+    );
+    return !existingProxy.rows[0]?.transaction_hash;
+  }
+
+  private async insertImmutableProxyDeploymentWithCreationData(
+    poolClient: PoolClient,
+    chainId: string,
+    address: Bytes,
+    runtimeBytecodeHash: BytesSha,
+    creationData: SimilarityCreationData,
+  ) {
+    const creationBytecode = bytesFromString(creationData.creationBytecode!);
+    const creationCodeInsertResult = await this.database.insertCode(
+      poolClient,
+      {
+        bytecode_hash_keccak: bytesFromString<BytesKeccak>(
+          keccak256(creationBytecode),
+        ),
+        bytecode: creationBytecode,
+      },
+    );
+    const contractInsertResult = await this.database.insertContract(
+      poolClient,
+      {
+        creation_bytecode_hash: creationCodeInsertResult.rows[0].bytecode_hash,
+        runtime_bytecode_hash: runtimeBytecodeHash,
+      },
+    );
+    return await this.database.insertContractDeployment(poolClient, {
+      chain_id: chainId,
+      address,
+      transaction_hash: bytesFromString(creationData.creationTransactionHash!),
+      contract_id: contractInsertResult.rows[0].id,
+      block_number: creationData.blockNumber,
+      transaction_index: creationData.txIndex,
+      deployer: bytesFromString(creationData.deployer),
+    });
+  }
+
+  // Used when the creation transaction of the proxy is not found
+  private async insertImmutableProxyDeploymentWithoutCreationData(
+    poolClient: PoolClient,
+    chainId: string,
+    address: Bytes,
+    runtimeBytecodeHash: BytesSha,
+  ) {
+    const contractInsertResult =
+      await this.database.insertContractWithoutCreationCode(
+        poolClient,
+        runtimeBytecodeHash,
+      );
+    return await this.database.insertContractDeploymentWithoutCreationTransaction(
+      poolClient,
+      {
+        chain_id: chainId,
+        address,
+        contract_id: contractInsertResult.rows[0].id,
+      },
+    );
+  }
+
+  // Completes a job that compiled nothing, with the verified contract it stands for
+  async setJobVerifiedContract(
+    verificationId: VerificationJobId,
+    finishTime: Date,
+    verifiedContractId: Tables.VerifiedContract["id"],
+  ) {
+    await this.database.updateVerificationJob({
+      id: verificationId,
+      completed_at: finishTime,
+      verified_contract_id: verifiedContractId,
+      compilation_time: null,
+      error_code: null,
+      error_id: null,
+      error_data: null,
     });
   }
 
