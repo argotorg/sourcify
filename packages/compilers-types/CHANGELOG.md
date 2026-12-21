@@ -1,3 +1,8 @@
+## @ethereum-sourcify/compilers-types@2.0.0 - 2026-12-17
+
+- feat(vyper): store transient storage layouts (#2881)
+- Update dependencies
+
 ## @ethereum-sourcify/compilers-types@1.4.1 - 2026-11-17
 
 - Harden input validation for Fe source paths and compiler versions (#3074)
