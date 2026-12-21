@@ -5,6 +5,7 @@ import { LocalChainFixture } from "../../helpers/LocalChainFixture";
 import { ServerFixture } from "../../helpers/ServerFixture";
 import {
   deployFromAbiAndBytecodeForCreatorTxHash,
+  getFinishedJob,
   hookIntoVerificationWorkerRun,
   verifyContract,
   verifyVyperV2,
@@ -98,6 +99,101 @@ describe("/private/replace-contract", function () {
     chai
       .expect(restoredMatchResult.rows[0].creation_values)
       .to.deep.equal(originalMatchResult.rows[0].creation_values);
+  });
+
+  it("should store the compiler's metadata text with replace-metadata (forceCompilation: true)", async () => {
+    // The NatSpec has non-ASCII characters. solc escapes them as \uXXXX in
+    // the metadata string and hashes that exact text into the bytecode.
+    const fixtureDir = path.join(
+      __dirname,
+      "..",
+      "..",
+      "sources",
+      "non-ascii-natspec",
+    );
+    const artifact = JSON.parse(
+      fs.readFileSync(path.join(fixtureDir, "artifact.json"), "utf8"),
+    );
+    const sourceName = "NonAsciiNatspec.sol";
+    const contractIdentifier = `${sourceName}:NonAsciiNatspec`;
+    const jsonInput = {
+      language: "Solidity",
+      sources: {
+        [sourceName]: {
+          content: fs.readFileSync(path.join(fixtureDir, sourceName), "utf8"),
+        },
+      },
+      settings: artifact.settings,
+    };
+
+    const { contractAddress, txHash } =
+      await deployFromAbiAndBytecodeForCreatorTxHash(
+        chainFixture.localSigner,
+        artifact.abi,
+        artifact.bytecode,
+        [],
+      );
+
+    const { resolveWorkers } = makeWorkersWait();
+    const verifyRes = await chai
+      .request(serverFixture.server.app)
+      .post(`/v2/verify/${chainFixture.chainId}/${contractAddress}`)
+      .send({
+        stdJsonInput: jsonInput,
+        compilerVersion: artifact.compilerVersion,
+        contractIdentifier,
+        creationTransactionHash: txHash,
+      });
+    chai.expect(verifyRes.status).to.equal(StatusCodes.ACCEPTED);
+    await resolveWorkers();
+    const job = await getFinishedJob(
+      serverFixture,
+      verifyRes.body.verificationId,
+    );
+    chai.expect(job.contract?.match).to.equal("exact_match");
+
+    const selectMetadataText = () =>
+      serverFixture.sourcifyDatabase.query(
+        "SELECT metadata::text AS metadata_text FROM compiled_contracts_metadata",
+      );
+
+    // A new verification stores the compiler's text
+    const storedResult = await selectMetadataText();
+    chai.expect(storedResult.rows).to.have.length(1);
+    chai.expect(storedResult.rows[0].metadata_text).to.equal(artifact.metadata);
+
+    // Simulate a row stored before the fix: the JSON.stringify form, which
+    // writes the non-ASCII characters raw
+    const oldText = JSON.stringify(JSON.parse(artifact.metadata));
+    chai.expect(oldText).to.not.equal(artifact.metadata);
+    await serverFixture.sourcifyDatabase.query(
+      "UPDATE compiled_contracts_metadata SET metadata = $1::json",
+      [oldText],
+    );
+
+    const replaceRes = await chai
+      .request(serverFixture.server.app)
+      .post("/private/replace-contract")
+      .set("authorization", `Bearer sourcify-test-token`)
+      .send({
+        address: contractAddress,
+        chainId: chainFixture.chainId,
+        forceCompilation: true,
+        jsonInput,
+        compilerVersion: artifact.compilerVersion,
+        compilationTarget: contractIdentifier,
+        forceRPCRequest: false,
+        customReplaceMethod: "replace-metadata",
+      });
+    chai.expect(replaceRes.status).to.equal(StatusCodes.OK);
+    chai.expect(replaceRes.body.replaced).to.be.true;
+
+    // The recompilation gives the compiler's text again
+    const replacedResult = await selectMetadataText();
+    chai.expect(replacedResult.rows).to.have.length(1);
+    chai
+      .expect(replacedResult.rows[0].metadata_text)
+      .to.equal(artifact.metadata);
   });
 
   it("should replace a vyper match contract and remove old data", async () => {
@@ -590,14 +686,21 @@ describe("/private/verify-deprecated", function () {
 });
 
 describe("/private authentication", function () {
+  const chainFixture = new LocalChainFixture();
   const serverFixture = new ServerFixture();
+  const sandbox = Sinon.createSandbox();
+  const makeWorkersWait = hookIntoVerificationWorkerRun(sandbox, serverFixture);
   let httpServer: http.Server;
   let port: number;
 
   // Sends a raw request line. HTTP clients normalize the request target.
-  const request = (requestLine: string, token?: string): Promise<number> =>
+  const request = (
+    requestLine: string,
+    token?: string,
+    requestBody: object = {},
+  ): Promise<number> =>
     new Promise((resolve, reject) => {
-      const body = JSON.stringify({ level: "debug" });
+      const body = JSON.stringify(requestBody);
       const socket = net.connect(port, "127.0.0.1");
       let data = "";
       socket.on("data", (chunk) => (data += chunk));
@@ -618,21 +721,34 @@ describe("/private authentication", function () {
     });
   });
 
+  afterEach(() => {
+    sandbox.restore();
+  });
+
   after(function (done) {
     httpServer.close(done);
   });
 
   it("should accept a request with the private token", async function () {
+    const { resolveWorkers } = makeWorkersWait();
+    await verifyContract(serverFixture, resolveWorkers, chainFixture);
+
     chai
       .expect(
-        await request("POST /private/change-log-level", "sourcify-test-token"),
+        await request("POST /private/replace-contract", "sourcify-test-token", {
+          address: chainFixture.defaultContractAddress,
+          chainId: chainFixture.chainId,
+          transactionHash: chainFixture.defaultContractCreatorTx,
+          forceCompilation: false,
+          forceRPCRequest: true,
+          customReplaceMethod: "replace-creation-information",
+        }),
       )
       .to.equal(StatusCodes.OK);
   });
 
   it("should refuse a request without the private token", async function () {
     for (const path of [
-      "/private/change-log-level",
       "/private/replace-contract",
       "/private/verify-deprecated",
     ]) {
@@ -647,7 +763,6 @@ describe("/private authentication", function () {
 
   it("should refuse a request target that is not in origin form", async function () {
     for (const path of [
-      "/private/change-log-level",
       "/private/replace-contract",
       "/private/verify-deprecated",
     ]) {

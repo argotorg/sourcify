@@ -347,6 +347,7 @@ export class Verification {
             path: source,
             content: this.compilation.jsonInput.sources[source].content,
           })),
+          this.compilation.metadataText,
         );
         if (
           await solidityMetadataContract.tryToFindPerfectMetadata(
@@ -935,9 +936,11 @@ export class Verification {
             (contractCompilerOutput as SolidityOutputContract)?.storageLayout ||
             (contractCompilerOutput as VyperOutputContract)?.layout
               ?.storage_layout,
-          transientStorageLayout: (
-            contractCompilerOutput as SolidityOutputContract
-          )?.transientStorageLayout,
+          transientStorageLayout:
+            (contractCompilerOutput as SolidityOutputContract)
+              ?.transientStorageLayout ||
+            (contractCompilerOutput as VyperOutputContract)?.layout
+              ?.transient_storage_layout,
           evm: {
             bytecode: {
               sourceMap: (
@@ -961,6 +964,7 @@ export class Verification {
         creationBytecodeCborAuxdata,
         immutableReferences: immutableReferences,
         metadata,
+        metadataText: this.compilation.metadataText,
         jsonInput: { settings },
         ...(Object.keys(additionalInput).length > 0 ? { additionalInput } : {}),
         compilationTime: this.compilation.compilationTime,

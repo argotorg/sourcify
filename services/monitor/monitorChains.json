@@ -33,8 +33,12 @@
         "url": "https://eth-sepolia.g.alchemy.com/v2/{API_KEY}",
         "apiKeyEnvName": "ALCHEMY_API_KEY"
       },
-      "https://sepolia.drpc.org",
-      "https://1rpc.io/sepolia",
+      "https://ethereum-sepolia-rpc.publicnode.com",
+      {
+        "type": "ApiKey",
+        "url": "https://lb.drpc.org/ogrpc?network=sepolia&dkey={API_KEY}",
+        "apiKeyEnvName": "DRPC_API_KEY"
+      },
       {
         "type": "ApiKey",
         "url": "https://{SUBDOMAIN}.ethereum-sepolia.quiknode.pro/{API_KEY}",
@@ -75,8 +79,6 @@
     "chainId": 42161,
     "rpc": [
       "https://arb1.arbitrum.io/rpc",
-      "https://1rpc.io/arb",
-      "https://arbitrum.meowrpc.com",
       "https://arbitrum.drpc.org",
       {
         "type": "ApiKey",
@@ -93,7 +95,7 @@
     "rpc": [
       "https://sepolia-rollup.arbitrum.io/rpc",
       "https://api.zan.top/arb-sepolia",
-      "https://arbitrum-sepolia.gateway.tenderly.co",
+      "https://arbitrum-sepolia-rpc.publicnode.com",
       {
         "type": "ApiKey",
         "url": "https://lb.drpc.org/ogrpc?network=arbitrum-sepolia&dkey={API_KEY}",
@@ -110,32 +112,10 @@
     ]
   },
   {
-    "name": "Arbitrum Nova",
-    "chainId": 42170,
-    "rpc": [
-      "https://nova.arbitrum.io/rpc",
-      {
-        "type": "ApiKey",
-        "url": "https://arbnove-mainnet.g.alchemy.com/v2/{API_KEY}",
-        "apiKeyEnvName": "ALCHEMY_API_KEY"
-      },
-      "https://arbitrum-nova.gateway.tenderly.co",
-      {
-        "type": "ApiKey",
-        "url": "https://{SUBDOMAIN}.nova-mainnet.quiknode.pro/{API_KEY}",
-        "apiKeyEnvName": "QUICKNODE_API_KEY",
-        "subDomainEnvName": "QUICKNODE_SUBDOMAIN",
-        "traceSupport": "debug_traceTransaction"
-      }
-    ]
-  },
-  {
     "name": "Gnosis",
     "chainId": 100,
     "rpc": [
       "https://rpc.gnosischain.com",
-      "https://1rpc.io/gnosis",
-      "https://gnosis.blockpi.network/v1/rpc/public",
       {
         "type": "ApiKey",
         "url": "https://lb.drpc.org/ogrpc?network=gnosis&dkey={API_KEY}",
@@ -156,8 +136,7 @@
     "chainId": 10,
     "rpc": [
       "https://mainnet.optimism.io",
-      "https://optimism.gateway.tenderly.co",
-      "https://optimism.llamarpc.com",
+      "https://optimism-rpc.publicnode.com",
       {
         "type": "ApiKey",
         "url": "https://lb.drpc.org/ogrpc?network=optimism&dkey={API_KEY}",
@@ -178,8 +157,7 @@
     "chainId": 11155420,
     "rpc": [
       "https://sepolia.optimism.io",
-      "https://optimism-sepolia.gateway.tenderly.co",
-      "https://optimism-sepolia.blockpi.network/v1/rpc/public",
+      "https://optimism-sepolia-rpc.publicnode.com",
       {
         "type": "ApiKey",
         "url": "https://lb.drpc.org/ogrpc?network=optimism-sepolia&dkey={API_KEY}",
@@ -204,7 +182,7 @@
         "url": "https://polygon-mainnet.g.alchemy.com/v2/{API_KEY}",
         "apiKeyEnvName": "ALCHEMY_API_KEY"
       },
-      "https://polygon.llamarpc.com",
+      "https://polygon-bor-rpc.publicnode.com",
       {
         "type": "ApiKey",
         "url": "https://lb.drpc.org/ogrpc?network=polygon&dkey={API_KEY}",
@@ -224,8 +202,12 @@
     "name": "Polygon Amoy Testnet",
     "chainId": 80002,
     "rpc": [
-      "https://rpc-amoy.polygon.technology",
-      "https://rpc.ankr.com/polygon_amoy",
+      "https://polygon-amoy-bor-rpc.publicnode.com",
+      {
+        "type": "ApiKey",
+        "url": "https://lb.drpc.org/ogrpc?network=polygon-amoy&dkey={API_KEY}",
+        "apiKeyEnvName": "DRPC_API_KEY"
+      },
       {
         "type": "ApiKey",
         "url": "https://{SUBDOMAIN}.matic-amoy.quiknode.pro/{API_KEY}",
@@ -239,7 +221,6 @@
     "chainId": 43114,
     "rpc": [
       "https://avalanche-c-chain-rpc.publicnode.com",
-      "https://1rpc.io/avax/c",
       "https://api.avax.network/ext/bc/C/rpc",
       {
         "type": "ApiKey",
@@ -266,7 +247,6 @@
         "url": "https://avax-fuji.g.alchemy.com/v2/{API_KEY}",
         "apiKeyEnvName": "ALCHEMY_API_KEY"
       },
-      "https://rpc.ankr.com/avalanche_fuji",
       {
         "type": "ApiKey",
         "url": "https://lb.drpc.org/ogrpc?network=avalanche-fuji&dkey={API_KEY}",
@@ -292,7 +272,7 @@
         "apiKeyEnvName": "ALCHEMY_API_KEY"
       },
       "https://mainnet.base.org",
-      "https://base.llamarpc.com",
+      "https://base-rpc.publicnode.com",
       {
         "type": "ApiKey",
         "url": "https://lb.drpc.org/ogrpc?network=base&dkey={API_KEY}",
@@ -314,7 +294,6 @@
     "rpc": [
       "https://sepolia.base.org",
       "https://base-sepolia-rpc.publicnode.com",
-      "https://base-sepolia.blockpi.network/v1/rpc/public",
       {
         "type": "ApiKey",
         "url": "https://lb.drpc.org/ogrpc?network=base-sepolia&dkey={API_KEY}",
@@ -372,6 +351,12 @@
     "name": "Celo Sepolia Testnet",
     "chainId": 11142220,
     "rpc": [
+      "https://forno.celo-sepolia.celo-testnet.org",
+      {
+        "type": "ApiKey",
+        "url": "https://lb.drpc.org/ogrpc?network=celo-sepolia&dkey={API_KEY}",
+        "apiKeyEnvName": "DRPC_API_KEY"
+      },
       {
         "type": "ApiKey",
         "url": "https://celo-sepolia.g.alchemy.com/v2/{API_KEY}",
@@ -385,7 +370,11 @@
     "rpc": [
       "https://rpc.linea.build",
       "https://linea-rpc.publicnode.com",
-      "https://linea.blockpi.network/v1/rpc/public",
+      {
+        "type": "ApiKey",
+        "url": "https://lb.drpc.org/ogrpc?network=linea&dkey={API_KEY}",
+        "apiKeyEnvName": "DRPC_API_KEY"
+      },
       {
         "type": "ApiKey",
         "url": "https://{SUBDOMAIN}.linea-mainnet.quiknode.pro/{API_KEY}",
@@ -399,23 +388,11 @@
     "chainId": 59141,
     "rpc": [
       "https://rpc.sepolia.linea.build",
-      "https://linea-sepolia.blockpi.network/v1/rpc/public",
-      "https://linea-sepolia-rpc.publicnode.com"
-    ]
-  },
-  {
-    "name": "Scroll Mainnet",
-    "chainId": 534352,
-    "rpc": [
-      "https://rpc.scroll.io",
-      "https://scroll.drpc.org",
-      "https://1rpc.io/scroll",
+      "https://linea-sepolia-rpc.publicnode.com",
       {
         "type": "ApiKey",
-        "url": "https://{SUBDOMAIN}.scroll-mainnet.quiknode.pro/{API_KEY}",
-        "apiKeyEnvName": "QUICKNODE_API_KEY",
-        "subDomainEnvName": "QUICKNODE_SUBDOMAIN",
-        "traceSupport": "debug_traceTransaction"
+        "url": "https://lb.drpc.org/ogrpc?network=linea-sepolia&dkey={API_KEY}",
+        "apiKeyEnvName": "DRPC_API_KEY"
       }
     ]
   },

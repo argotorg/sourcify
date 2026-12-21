@@ -5,6 +5,10 @@
   "main": "build/main/index.js",
   "typings": "build/main/index.d.ts",
   "module": "build/module/index.js",
+  "browser": {
+    "./build/main/SourcifyChain/getUrl.js": "./build/main/SourcifyChain/getUrl-browser.js",
+    "./build/module/SourcifyChain/getUrl.js": "./build/module/SourcifyChain/getUrl-browser.js"
+  },
   "repository": "https://github.com/argotorg/sourcify",
   "license": "MIT",
   "keywords": [],
@@ -48,7 +52,7 @@
     "@types/chai-as-promised": "7.1.8",
     "@types/debug": "4.1.13",
     "@types/mocha": "10.0.10",
-    "@types/node": "22.20.5",
+    "@types/node": "22.20.7",
     "@types/semver": "7.8.0",
     "@types/sinon": "21.0.1",
     "@types/sinon-chai": "4.0.1",
@@ -61,7 +65,7 @@
     "gh-pages": "6.3.0",
     "mocha": "10.8.2",
     "nock": "14.0.17",
-    "npm-run-all2": "9.0.4",
+    "npm-run-all2": "9.1.0",
     "open-cli": "9.0.0",
     "sinon": "21.1.2",
     "sinon-chai": "3.7.0"

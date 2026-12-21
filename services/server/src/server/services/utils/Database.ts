@@ -757,9 +757,21 @@ ${
     );
   }
 
+  /**
+   * `metadata` is text, not an object: node-postgres serializes an object with
+   * JSON.stringify, which writes non-ASCII characters raw where the compiler
+   * escaped them, and the stored text then no longer hashes to the metadata
+   * hash in the bytecode. The json column keeps the given text unchanged.
+   */
   async insertCompiledContractMetadata(
     poolClient: PoolClient,
-    { compilation_id, metadata }: Tables.CompiledContractMetadata,
+    {
+      compilation_id,
+      metadata,
+    }: {
+      compilation_id: Tables.CompiledContractMetadata["compilation_id"];
+      metadata: string;
+    },
   ) {
     // ON CONFLICT DO NOTHING keeps the first submitter's metadata when a
     // compilation is shared by several verified contracts, consistent with how
