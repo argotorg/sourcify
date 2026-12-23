@@ -25,6 +25,7 @@ import type {
 import { CompilationError } from './CompilationTypes';
 import {
   isValidImmutableLength,
+  needsLegacyVyperIrForImmutables,
   returnLegacyVyperImmutableReferences,
 } from './legacyVyperImmutablesHelpers';
 
@@ -111,7 +112,10 @@ export function returnImmutableReferences(
         creationBytecode: creationBytecode,
       });
     }
-  } else if (gte(compilerVersion, '0.3.1') && compilationTarget !== undefined) {
+  } else if (
+    needsLegacyVyperIrForImmutables(compilerVersion) &&
+    compilationTarget !== undefined
+  ) {
     immutableReferences = returnLegacyVyperImmutableReferences(
       compilerOutput,
       compilationTarget,
@@ -148,7 +152,6 @@ export class VyperCompilation extends AbstractCompilation {
       'abi',
       'ast',
       'interface',
-      'ir',
       'evm.bytecode.object',
       'evm.bytecode.opcodes',
       'evm.deployedBytecode.object',
@@ -161,6 +164,14 @@ export class VyperCompilation extends AbstractCompilation {
     if (gte(this.compilerVersionCompatibleWithSemver, '0.2.0')) {
       outputs.push('userdoc');
       outputs.push('devdoc');
+    }
+
+    // Only the legacy immutables helper reads `ir`. Vyper 0.5.0 rejects the
+    // `ir` output for contracts with unbounded types (Bytes[INF]).
+    if (
+      needsLegacyVyperIrForImmutables(this.compilerVersionCompatibleWithSemver)
+    ) {
+      outputs.push('ir');
     }
 
     const versionWithPrerelease = vyperVersionToSemverPrerelease(
