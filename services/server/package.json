@@ -47,7 +47,7 @@
   },
   "homepage": "https://github.com/argotorg/sourcify#readme",
   "dependencies": {
-    "@aws-sdk/client-s3": "3.1182.0",
+    "@aws-sdk/client-s3": "3.1187.0",
     "@ethereum-sourcify/bytecode-utils": "^1.7.3",
     "@ethereum-sourcify/compilers": "^1.4.3",
     "@ethereum-sourcify/lib-sourcify": "^4.0.0",
@@ -66,7 +66,7 @@
     "http-status-codes": "2.3.0",
     "json-refs": "3.0.15",
     "pg": "8.23.1",
-    "piscina": "5.3.2",
+    "piscina": "5.4.0",
     "serve-index": "1.9.2",
     "swagger-ui-express": "5.0.1",
     "ts-node": "10.9.2",
