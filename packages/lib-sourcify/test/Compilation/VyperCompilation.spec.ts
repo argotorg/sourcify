@@ -484,6 +484,34 @@ describe('VyperCompilation', () => {
     );
   });
 
+  // https://github.com/argotorg/sourcify/issues/3131
+  it('compiles a Vyper 0.5.0 contract with unbounded types under experimental codegen', async () => {
+    const contractFileName = 'unbounded.vy';
+    const compilation = new VyperCompilation(
+      vyperCompiler,
+      '0.5.0b1+commit.577d2534',
+      {
+        language: 'Vyper',
+        sources: {
+          [contractFileName]: {
+            content: `# pragma version 0.5.0b1
+# pragma experimental-codegen
+
+@external
+def data_length(data: Bytes[INF]) -> uint256:
+    return len(data)
+`,
+          },
+        },
+        settings: { outputSelection: {} },
+      },
+      { name: 'unbounded', path: contractFileName },
+    );
+    await compilation.compile();
+    expect(compilation.creationBytecode).to.match(/^0x[0-9a-f]+$/);
+    expect(compilation.runtimeBytecode).to.match(/^0x[0-9a-f]+$/);
+  });
+
   it('should return a semver compatible version for valid Vyper versions', () => {
     const cases: Record<string, string> = {
       '0.3.10+commit.91361694': '0.3.10+commit.91361694',
@@ -802,6 +830,25 @@ describe('VyperCompilation outputSelection version gating', () => {
       );
     }
   });
+  it('requests ir only for the legacy immutables range 0.3.1 <= version < 0.3.10', () => {
+    for (const version of [
+      '0.3.0+commit.8761dfa',
+      '0.3.10rc1+commit.5c3b8e7',
+      '0.3.10+commit.91361694',
+      '0.4.1+commit.8a93dd27',
+      '0.5.0b1+commit.577d2534',
+    ]) {
+      expect(outputsFor(version), version).not.to.include('ir');
+    }
+    for (const version of [
+      '0.3.1+commit.0463ea4c',
+      '0.3.7+commit.6020b8bb',
+      '0.3.9+commit.66b96705',
+    ]) {
+      expect(outputsFor(version), version).to.include('ir');
+    }
+  });
+
   it('0.1.x: excludes userdoc, devdoc, layout, evm.bytecode.sourceMap', () => {
     const outputs = outputsFor('0.1.0b16+commit.5e4a94a');
     expect(outputs).to.not.include('userdoc');
