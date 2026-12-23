@@ -39,6 +39,7 @@ export const DEFAULT_OUTPUT_SELECTION_FIELDS = [
   'evm.deployedBytecode.sourceMap',
   'evm.deployedBytecode.linkReferences',
   'evm.deployedBytecode.immutableReferences',
+  'evm.methodIdentifiers',
   'metadata',
 ] as const;
 
