@@ -10,7 +10,10 @@ import type {
 } from "../../types";
 import { getAddress } from "ethers";
 import type { Implementation } from "../../services/utils/proxy-contract-util";
-import { detectAndResolveProxy } from "../../services/utils/proxy-contract-util";
+import {
+  detectAndResolveProxy,
+  matchImmutableProxyStub,
+} from "../../services/utils/proxy-contract-util";
 import type { ChainRepository } from "../../../sourcify-chain-repository";
 import { v4 as uuidv4 } from "uuid";
 import type { Field } from "../../services/utils/database-util";
@@ -94,23 +97,29 @@ export async function getContractEndpoint(
     return;
   }
 
+  // A stored immutable proxy has its proxyResolution from the database.
   // TODO:
-  // The proxy detection will be integrated into the verification process,
+  // For the other proxies, the proxy detection will be integrated into the verification process,
   // and the proxy detection result will be stored in the database.
   // When we have this, we will only need to resolve the implementation address here,
   // and don't need to query the onchain runtime bytecode.
   if (
-    (fields && fields.includes("proxyResolution")) ||
-    (omit && !omit.includes("proxyResolution"))
+    contract.proxyResolution?.followed === undefined &&
+    ((fields && fields.includes("proxyResolution")) ||
+      (omit && !omit.includes("proxyResolution")))
   ) {
     let proxyResolution: ProxyResolution;
 
     try {
       const sourcifyChain =
         chainRepository.supportedChainMap[req.params.chainId];
+      const { onchainCreationBytecode, onchainRuntimeBytecode } =
+        contract.proxyResolution!;
       const proxyDetectionResult = await detectAndResolveProxy(
-        contract.proxyResolution!.onchainCreationBytecode ||
-          contract.proxyResolution!.onchainRuntimeBytecode!,
+        // An immutable proxy stub shows only in the runtime bytecode
+        matchImmutableProxyStub(onchainRuntimeBytecode!)
+          ? onchainRuntimeBytecode!
+          : onchainCreationBytecode || onchainRuntimeBytecode!,
         req.params.address,
         sourcifyChain,
       );

@@ -1,5 +1,9 @@
 import chai from "chai";
-import { detectAndResolveProxy } from "../../../src/server/services/utils/proxy-contract-util";
+import {
+  detectAndResolveProxy,
+  detectImmutableProxy,
+  matchImmutableProxyStub,
+} from "../../../src/server/services/utils/proxy-contract-util";
 import sinon from "sinon";
 import proxyBytecodes from "./proxy-bytecodes.json";
 import { LOCAL_CHAINS } from "../../../src/sourcify-chains";
@@ -316,6 +320,121 @@ describe("proxy contract util", function () {
       isProxy: false,
       proxyType: null,
       implementations: [],
+    });
+  });
+
+  describe("immutable proxies", function () {
+    const PROXY_ADDRESS = "0x1234567890123456789012345678901234567890";
+    const SEPOLIA_IMPLEMENTATION = "0xf68Aef41d9761eDE932dCAC5639dC29094AC414D";
+    const EIP1167_STUB =
+      "0x363d3d373d3d3d363d73f68aef41d9761ede932dcac5639dc29094ac414d5af43d82803e903d91602b57fd5bf3";
+
+    // Onchain runtime bytecodes: Sepolia (chain 11155111) and, for Vyper, a Curve pool on mainnet
+    const immutableProxies = [
+      {
+        name: "EIP-1167 (0x2C721E87089E411aA2a642DF7d85f5B2470327B0)",
+        bytecode: EIP1167_STUB,
+        proxyType: "EIP1167Proxy",
+        implementationAddress: SEPOLIA_IMPLEMENTATION,
+      },
+      {
+        name: "EIP-1167 with appended data (0x914EC815c165366540eb5dBf09B7a0802eDc5464)",
+        bytecode: `${EIP1167_STUB}00000000000000000000000000000000000000000000000000000000000006b0`,
+        proxyType: "EIP1167Proxy",
+        implementationAddress: SEPOLIA_IMPLEMENTATION,
+      },
+      {
+        name: "44-byte form of Solady (0x8e606b1aed24744f2EA924d1b225d29a5Acd3c15)",
+        bytecode:
+          "0x3d3d3d3d363d3d37363d73f68aef41d9761ede932dcac5639dc29094ac414d5af43d3d93803e602a57fd5bf3",
+        proxyType: "ZeroAgeProxy",
+        implementationAddress: SEPOLIA_IMPLEMENTATION,
+      },
+      {
+        name: "PUSH0 form of Solady (0x6C02013711b03ABa93Bf6354f13F77FF9574fF99)",
+        bytecode:
+          "0x5f5f365f5f37365f73f68aef41d9761ede932dcac5639dc29094ac414d5af43d5f5f3e6029573d5ffd5b3d5ff3",
+        proxyType: "Push0Proxy",
+        implementationAddress: SEPOLIA_IMPLEMENTATION,
+      },
+      {
+        name: "Vyper (0x5a6A4D54456819380173272A5E8E9B9904BdF41B)",
+        bytecode:
+          "0x3660006000376110006000366000735f890841f657d90e081babdb532a05996af79fe65af4602c57600080fd5b6110006000f3",
+        proxyType: "VyperProxy",
+        implementationAddress: "0x5F890841f657d90E081bAbdB532A05996Af79Fe6",
+      },
+    ];
+
+    for (const {
+      name,
+      bytecode,
+      proxyType,
+      implementationAddress,
+    } of immutableProxies) {
+      it(`should detect ${name}`, async function () {
+        const immutableProxy = await detectImmutableProxy(
+          bytecode,
+          PROXY_ADDRESS,
+        );
+        chai.expect(immutableProxy?.proxyType).to.equal(proxyType);
+        chai
+          .expect(immutableProxy?.implementationAddress.toLowerCase())
+          .to.equal(implementationAddress.toLowerCase());
+
+        const result = await detectAndResolveProxy(
+          bytecode,
+          PROXY_ADDRESS,
+          mockSourcifyChain,
+        );
+        chai.expect(result).to.deep.equal({
+          isProxy: true,
+          proxyType,
+          implementations: [{ address: implementationAddress.toLowerCase() }],
+        });
+      });
+    }
+
+    it("should return a checksummed implementation address", function () {
+      chai.expect(matchImmutableProxyStub(EIP1167_STUB)).to.deep.equal({
+        proxyType: "EIP1167Proxy",
+        implementationAddress: SEPOLIA_IMPLEMENTATION,
+      });
+    });
+
+    it("should not match a stub with appended data when the stub does not allow it", function () {
+      chai
+        .expect(
+          matchImmutableProxyStub(
+            "0x5f5f365f5f37365f73f68aef41d9761ede932dcac5639dc29094ac414d5af43d5f5f3e6029573d5ffd5b3d5ff300",
+          ),
+        )
+        .to.equal(null);
+    });
+
+    it("should not match a contract that has a stub after other code", function () {
+      chai
+        .expect(matchImmutableProxyStub(`0x6080604052${EIP1167_STUB.slice(2)}`))
+        .to.equal(null);
+    });
+
+    it("should not match a cut stub", function () {
+      chai
+        .expect(matchImmutableProxyStub(EIP1167_STUB.slice(0, -2)))
+        .to.equal(null);
+    });
+
+    it("should not match other proxies and non-proxy contracts", async function () {
+      for (const bytecode of [
+        proxyBytecodes.EIP1967Proxy,
+        proxyBytecodes.LivepeerManagerProxy,
+        "0x",
+      ]) {
+        chai.expect(matchImmutableProxyStub(bytecode)).to.equal(null);
+        chai
+          .expect(await detectImmutableProxy(bytecode, PROXY_ADDRESS))
+          .to.equal(null);
+      }
     });
   });
 });

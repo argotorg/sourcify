@@ -4,6 +4,7 @@ import type { Bytes, BytesKeccak } from "../../types";
 import type {
   GetSourcifyMatchByChainAddressResult,
   GetSourcifyMatchByChainAddressWithPropertiesResult,
+  GetSourcifyMatchFollowingImmutableProxyResult,
   GetSourcifyMatchesByChainResult,
   GetVerificationJobByIdResult,
   GetVerifiedContractByChainAndAddressResult,
@@ -195,11 +196,12 @@ ${
     );
   }
 
-  async getSourcifyMatchByChainAddressWithProperties(
-    chain: number,
-    address: Bytes,
+  // The lookup query. addressSelector is the SQL for the address to look up.
+  private buildSourcifyMatchWithPropertiesQuery(
     properties: StoredProperties[],
-  ): Promise<QueryResult<GetSourcifyMatchByChainAddressWithPropertiesResult>> {
+    addressSelector: string,
+    extraSelectors: string[] = [],
+  ): string {
     if (properties.length === 0) {
       throw new Error("No properties specified");
     }
@@ -212,17 +214,16 @@ ${
       selector.includes("compiled_contracts_metadata."),
     );
 
-    return await this.pool.query(
-      `
+    return `
         SELECT
-          ${selectors.join(", ")}
+          ${[...extraSelectors, ...selectors].join(", ")}
         FROM ${this.schema}.sourcify_matches
         JOIN ${this.schema}.verified_contracts ON verified_contracts.id = sourcify_matches.verified_contract_id
         JOIN ${this.schema}.compiled_contracts ON compiled_contracts.id = verified_contracts.compilation_id
         JOIN ${this.schema}.contract_deployments ON 
           contract_deployments.id = verified_contracts.deployment_id 
           AND contract_deployments.chain_id = $1 
-          AND contract_deployments.address = $2
+          AND contract_deployments.address = ${addressSelector}
         JOIN ${this.schema}.contracts ON contracts.id = contract_deployments.contract_id
         LEFT JOIN ${this.schema}.code as onchain_runtime_code ON onchain_runtime_code.code_hash = contracts.runtime_code_hash
         LEFT JOIN ${this.schema}.code as onchain_creation_code ON onchain_creation_code.code_hash = contracts.creation_code_hash
@@ -235,6 +236,63 @@ ${
       `
     : ""
 }
+        `;
+  }
+
+  async getSourcifyMatchByChainAddressWithProperties(
+    chain: number,
+    address: Bytes,
+    properties: StoredProperties[],
+  ): Promise<QueryResult<GetSourcifyMatchByChainAddressWithPropertiesResult>> {
+    return await this.pool.query(
+      this.buildSourcifyMatchWithPropertiesQuery(properties, "$2"),
+      [chain, address],
+    );
+  }
+
+  // Follows a stored immutable proxy to its implementation in one query (#1712).
+  // An address must not have both a match of its own and a proxy row: the implementation wins.
+  async getSourcifyMatchFollowingImmutableProxy(
+    chain: number,
+    address: Bytes,
+    properties: StoredProperties[],
+  ): Promise<QueryResult<GetSourcifyMatchFollowingImmutableProxyResult>> {
+    return await this.pool.query(
+      `
+        -- The requested address, when it is a stored immutable proxy
+        WITH proxy AS MATERIALIZED (
+          SELECT
+            1 as join_key,
+            immutable_proxies.proxy_type,
+            immutable_proxies.implementation_address,
+            nullif(concat('0x', encode(immutable_proxies.implementation_address, 'hex')), '0x') as proxy_implementation_address,
+            sourcify_matches.id as proxy_match_id,
+            to_char(sourcify_matches.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as proxy_verified_at,
+            nullif(concat('0x', encode(contract_deployments.transaction_hash, 'hex')), '0x') as proxy_transaction_hash,
+            contract_deployments.block_number as proxy_block_number,
+            contract_deployments.transaction_index as proxy_transaction_index,
+            nullif(concat('0x', encode(contract_deployments.deployer, 'hex')), '0x') as proxy_deployer,
+            nullif(concat('0x', encode(onchain_runtime_code.code, 'hex')), '0x') as proxy_onchain_runtime_code,
+            nullif(concat('0x', encode(onchain_creation_code.code, 'hex')), '0x') as proxy_onchain_creation_code
+          FROM ${this.schema}.contract_deployments
+          JOIN ${this.schema}.immutable_proxies ON immutable_proxies.deployment_id = contract_deployments.id
+          LEFT JOIN ${this.schema}.sourcify_matches ON sourcify_matches.immutable_proxy_id = immutable_proxies.id
+          LEFT JOIN ${this.schema}.contracts ON contracts.id = contract_deployments.contract_id
+          LEFT JOIN ${this.schema}.code as onchain_runtime_code ON onchain_runtime_code.code_hash = contracts.runtime_code_hash
+          LEFT JOIN ${this.schema}.code as onchain_creation_code ON onchain_creation_code.code_hash = contracts.creation_code_hash
+          WHERE contract_deployments.chain_id = $1
+            AND contract_deployments.address = $2
+          LIMIT 1
+        ),
+        -- The match of the implementation for a proxy, of the requested address otherwise
+        target AS (
+          ${this.buildSourcifyMatchWithPropertiesQuery(
+            properties,
+            "COALESCE((SELECT implementation_address FROM proxy), $2)",
+            ["1 as join_key"],
+          )}
+        )
+        SELECT * FROM target FULL JOIN proxy USING (join_key)
         `,
       [chain, address],
     );
@@ -309,6 +367,7 @@ ${
   /**
    * Query for looking for all sourcify matches for a given address on all chains.
    * This is used for the /v2/contract/allChains/{address} endpoint.
+   * A stored immutable proxy is in the result when its implementation is verified, as in the lookup.
    */
   async getSourcifyMatchesAllChains(
     address: Bytes,
@@ -327,6 +386,23 @@ ${
       FROM ${this.schema}.contract_deployments
       JOIN ${this.schema}.verified_contracts ON verified_contracts.deployment_id = contract_deployments.id
       JOIN ${this.schema}.sourcify_matches ON sourcify_matches.verified_contract_id = verified_contracts.id
+      WHERE contract_deployments.address = $1
+      UNION ALL
+      SELECT
+        sourcify_matches.id,
+        implementation_matches.creation_match,
+        implementation_matches.runtime_match,
+        ${STORED_PROPERTIES_TO_SELECTORS["address"]},
+        contract_deployments.chain_id,
+        to_char(sourcify_matches.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as verified_at
+      FROM ${this.schema}.contract_deployments
+      JOIN ${this.schema}.immutable_proxies ON immutable_proxies.deployment_id = contract_deployments.id
+      JOIN ${this.schema}.sourcify_matches ON sourcify_matches.immutable_proxy_id = immutable_proxies.id
+      JOIN ${this.schema}.contract_deployments implementation_deployments ON
+        implementation_deployments.chain_id = contract_deployments.chain_id
+        AND implementation_deployments.address = immutable_proxies.implementation_address
+      JOIN ${this.schema}.verified_contracts implementation_contracts ON implementation_contracts.deployment_id = implementation_deployments.id
+      JOIN ${this.schema}.sourcify_matches implementation_matches ON implementation_matches.verified_contract_id = implementation_contracts.id
       WHERE contract_deployments.address = $1
       `,
       [address],
@@ -438,32 +514,206 @@ ${
       values.push(afterId);
     }
 
-    const selectors = [
-      STORED_PROPERTIES_TO_SELECTORS["id"],
-      STORED_PROPERTIES_TO_SELECTORS["creation_match"],
-      STORED_PROPERTIES_TO_SELECTORS["runtime_match"],
-      STORED_PROPERTIES_TO_SELECTORS["address"],
-      STORED_PROPERTIES_TO_SELECTORS["verified_at"],
-    ];
-    // Page sourcify_matches first, so the joins only read the returned rows
+    // Page sourcify_matches first, so the joins only read the returned rows.
+    // An immutable proxy gets the match of its implementation, or NULL.
     return await this.pool.query(
       `
     SELECT
-      ${selectors.join(", ")}
+      sourcify_matches.id,
+      COALESCE(sourcify_matches.creation_match, implementation_match.creation_match) as creation_match,
+      COALESCE(sourcify_matches.runtime_match, implementation_match.runtime_match) as runtime_match,
+      ${STORED_PROPERTIES_TO_SELECTORS["address"]},
+      to_char(COALESCE(verified_contracts.created_at, sourcify_matches.created_at), 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as verified_at
     FROM (
-      SELECT id, creation_match, runtime_match, verified_contract_id
+      SELECT id, creation_match, runtime_match, verified_contract_id, immutable_proxy_id, created_at
       FROM ${this.schema}.sourcify_matches
       WHERE sourcify_matches.chain_id = $1
       ${queryCursorCondition}
       ${orderBy}
       LIMIT $2
     ) sourcify_matches
-    JOIN ${this.schema}.verified_contracts ON verified_contracts.id = sourcify_matches.verified_contract_id
+    LEFT JOIN ${this.schema}.verified_contracts ON verified_contracts.id = sourcify_matches.verified_contract_id
+    LEFT JOIN ${this.schema}.immutable_proxies ON immutable_proxies.id = sourcify_matches.immutable_proxy_id
     JOIN ${this.schema}.contract_deployments ON
-        contract_deployments.id = verified_contracts.deployment_id
+        contract_deployments.id = COALESCE(verified_contracts.deployment_id, immutable_proxies.deployment_id)
+    LEFT JOIN LATERAL (
+      SELECT implementation_matches.creation_match, implementation_matches.runtime_match
+      FROM ${this.schema}.contract_deployments implementation_deployments
+      JOIN ${this.schema}.verified_contracts implementation_contracts ON implementation_contracts.deployment_id = implementation_deployments.id
+      JOIN ${this.schema}.sourcify_matches implementation_matches ON implementation_matches.verified_contract_id = implementation_contracts.id
+      WHERE implementation_deployments.chain_id = contract_deployments.chain_id
+        AND implementation_deployments.address = immutable_proxies.implementation_address
+      LIMIT 1
+    ) implementation_match ON true
     ${orderBy}
     `,
       values,
+    );
+  }
+
+  // The match of an address and the verified contract behind it
+  async getSourcifyMatchStatusByChainAddress(
+    chain: number,
+    address: Bytes,
+    poolClient?: PoolClient,
+  ): Promise<
+    QueryResult<
+      Pick<
+        Tables.SourcifyMatch,
+        "verified_contract_id" | "creation_match" | "runtime_match"
+      >
+    >
+  > {
+    return await (poolClient || this.pool).query(
+      `SELECT
+        sourcify_matches.verified_contract_id,
+        sourcify_matches.creation_match,
+        sourcify_matches.runtime_match
+      FROM ${this.schema}.contract_deployments
+      JOIN ${this.schema}.verified_contracts ON verified_contracts.deployment_id = contract_deployments.id
+      JOIN ${this.schema}.sourcify_matches ON sourcify_matches.verified_contract_id = verified_contracts.id
+      WHERE contract_deployments.chain_id = $1
+        AND contract_deployments.address = $2
+      LIMIT 1`,
+      [chain, address],
+    );
+  }
+
+  async getImmutableProxyByChainAddress(
+    chain: number,
+    address: Bytes,
+    poolClient?: PoolClient,
+  ): Promise<
+    QueryResult<
+      Pick<Tables.ImmutableProxy, "id"> &
+        Pick<Tables.ContractDeployment, "transaction_hash">
+    >
+  > {
+    return await (poolClient || this.pool).query(
+      `SELECT immutable_proxies.id, contract_deployments.transaction_hash
+      FROM ${this.schema}.contract_deployments
+      JOIN ${this.schema}.immutable_proxies ON immutable_proxies.deployment_id = contract_deployments.id
+      WHERE contract_deployments.chain_id = $1
+        AND contract_deployments.address = $2
+      LIMIT 1`,
+      [chain, address],
+    );
+  }
+
+  // Held until the end of the transaction of poolClient
+  async lockAddressForTransaction(
+    poolClient: PoolClient,
+    chain: number,
+    address: Bytes,
+  ): Promise<void> {
+    await poolClient.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended(concat($1::bigint, ':', encode($2::bytea, 'hex')), 0))`,
+      [chain, address],
+    );
+  }
+
+  // contracts_pseudo_pkey does not deduplicate a NULL creation code, so look first
+  async insertContractWithoutCreationCode(
+    poolClient: PoolClient,
+    runtime_bytecode_hash: Tables.Contract["runtime_bytecode_hash"],
+  ): Promise<QueryResult<Pick<Tables.Contract, "id">>> {
+    const existingContractResult = await poolClient.query(
+      `SELECT id
+      FROM ${this.schema}.contracts
+      WHERE creation_code_hash IS NULL AND runtime_code_hash = $1
+      LIMIT 1`,
+      [runtime_bytecode_hash],
+    );
+    if (existingContractResult.rows.length > 0) {
+      return existingContractResult;
+    }
+    return await poolClient.query(
+      `INSERT INTO ${this.schema}.contracts (creation_code_hash, runtime_code_hash)
+      VALUES (NULL, $1)
+      RETURNING id`,
+      [runtime_bytecode_hash],
+    );
+  }
+
+  // contract_deployments_pseudo_pkey does not deduplicate a NULL transaction hash, so look first
+  async insertContractDeploymentWithoutCreationTransaction(
+    poolClient: PoolClient,
+    {
+      chain_id,
+      address,
+      contract_id,
+    }: Pick<Tables.ContractDeployment, "chain_id" | "address" | "contract_id">,
+  ): Promise<QueryResult<Pick<Tables.ContractDeployment, "id">>> {
+    const existingDeploymentResult = await poolClient.query(
+      `SELECT id
+      FROM ${this.schema}.contract_deployments
+      WHERE chain_id = $1
+        AND address = $2
+        AND transaction_hash IS NULL
+        AND contract_id = $3
+      LIMIT 1`,
+      [chain_id, address, contract_id],
+    );
+    if (existingDeploymentResult.rows.length > 0) {
+      return existingDeploymentResult;
+    }
+    return await poolClient.query(
+      `INSERT INTO ${this.schema}.contract_deployments (chain_id, address, contract_id)
+      VALUES ($1, $2, $3)
+      RETURNING id`,
+      [chain_id, address, contract_id],
+    );
+  }
+
+  async insertImmutableProxy(
+    poolClient: PoolClient,
+    {
+      deployment_id,
+      proxy_type,
+      implementation_address,
+    }: Omit<Tables.ImmutableProxy, "id">,
+  ): Promise<QueryResult<Pick<Tables.ImmutableProxy, "id">>> {
+    return await poolClient.query(
+      `INSERT INTO ${this.schema}.immutable_proxies (
+        deployment_id,
+        proxy_type,
+        implementation_address
+      ) VALUES ($1, $2, $3)
+      RETURNING id`,
+      [deployment_id, proxy_type, implementation_address],
+    );
+  }
+
+  async updateImmutableProxyDeployment(
+    poolClient: PoolClient,
+    id: Tables.ImmutableProxy["id"],
+    deployment_id: Tables.ImmutableProxy["deployment_id"],
+  ): Promise<void> {
+    await poolClient.query(
+      `UPDATE ${this.schema}.immutable_proxies
+      SET deployment_id = $2
+      WHERE id = $1`,
+      [id, deployment_id],
+    );
+  }
+
+  // The match columns stay NULL, the lookup reads them from the implementation
+  async insertSourcifyMatchForImmutableProxy(
+    poolClient: PoolClient,
+    {
+      immutable_proxy_id,
+      chain_id,
+    }: {
+      immutable_proxy_id: Tables.ImmutableProxy["id"];
+      chain_id: Tables.SourcifyMatch["chain_id"];
+    },
+  ): Promise<void> {
+    await poolClient.query(
+      `INSERT INTO ${this.schema}.sourcify_matches (
+        immutable_proxy_id,
+        chain_id
+      ) VALUES ($1, $2)`,
+      [immutable_proxy_id, chain_id],
     );
   }
 
