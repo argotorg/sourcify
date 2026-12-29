@@ -34,6 +34,8 @@ export * from './Validation/processFiles';
 export * from './Verification/Transformations';
 export * from './Validation/fetchUtils';
 export { unzipFiles } from './Validation/zipUtils';
+export { ipfsHash } from './Validation/hashFunctions/ipfsHash';
+export { escapeJsonAsCompiler } from './Validation/metadataText';
 
 // SourcifyChain exports
 export * from './SourcifyChain/SourcifyChain';

@@ -14,11 +14,14 @@
     "migrate:drop-db": "dbmate drop",
     "migrate:load-schema": "dbmate load",
     "migrate:status": "npm run migrate:setup && DBMATE_MIGRATIONS_DIR=./migrations-temp-${SERVICE_NAME:-default} dbmate status",
-    "massive-replace": "ts-node massive-replace-script/massive-replace-script.ts"
+    "massive-replace": "ts-node massive-replace-script/massive-replace-script.ts",
+    "test": "node --test schema-updates/*.test.mjs"
   },
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@ethereum-sourcify/bytecode-utils": "^1.7.3",
+    "@ethereum-sourcify/lib-sourcify": "^4.0.0",
     "commander": "14.0.3",
     "dbmate": "2.39.0",
     "dotenv": "16.6.1",
