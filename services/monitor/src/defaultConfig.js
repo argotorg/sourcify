@@ -25,6 +25,8 @@ const defaultConfig = {
     traceInterval: 15000,
     traceNumberOfTries: 5,
     traceDelay: 0,
+    startRetryInterval: 60000,
+    startRetryMaxInterval: 1800000,
   },
   chainConfigs: {
     100: {

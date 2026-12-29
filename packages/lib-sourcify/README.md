@@ -256,6 +256,8 @@ const solc = new Solc('/path/to/solc/repo', '/path/to/solcjs/repo');
 
 ### Vyper Compiler Example
 
+Vyper verifications include the storage and transient storage layouts that the compiler returns, from 0.4.1b4 onwards. To recover the layout of a source bundle compiled with an earlier release, see [vyper-storage-layout](https://github.com/banteg/vyper-storage-layout).
+
 ```typescript
 import { useVyperCompiler } from '@ethereum-sourcify/compilers';
 

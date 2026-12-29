@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { Router } from "express";
-import logger, { setLogLevel } from "../common/logger";
+import logger from "../common/logger";
 import type { ChainRepository } from "../sourcify-chain-repository";
 import apiV2Routes from "./apiv2/routes";
 import apiPrivateRoutes from "./apiPrivate/routes";
@@ -38,22 +38,6 @@ router.get("/version", (_req, res) => {
       packageJson.dependencies["@ethereum-sourcify/bytecode-utils"],
     gitCommitHash,
   });
-});
-
-// Authenticated route to change the logging level.
-// The privateAuth middleware on /private does the authentication.
-router.post("/private/change-log-level", (req, res) => {
-  const { level } = req.body ?? {};
-  try {
-    setLogLevel(level);
-    res.status(200).send(`Logging level changed to: ${level}`);
-  } catch (error) {
-    logger.error({
-      message: "Failed to change logging level",
-      error,
-    });
-    res.status(500).send("Failed to change logging level: " + error);
-  }
 });
 
 router.get("/chains", (_req, res) => {

@@ -1,5 +1,9 @@
 # Changelog for `sourcify-database`
 
+## sourcify-database@2.16.2 - 2026-12-17
+
+- Update dependencies
+
 ## sourcify-database@2.16.1 - 2026-11-30
 
 - Update dependencies

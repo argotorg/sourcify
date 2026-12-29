@@ -31,6 +31,18 @@ describe("creation-tx APIs (live)", function () {
           apiKeyEnvName: "ETHERSCAN_API_KEY_MAINNET",
         },
       }),
+      // Flare runs its own Blockscout instance. The hosted *.blockscout.com instances
+      // (eth.blockscout.com etc.) block keyless API calls since December 2026, so the
+      // keyless blockscoutApi test uses this instance.
+      "14": new SourcifyChain({
+        name: "Flare Mainnet",
+        chainId: 14,
+        supported: true,
+        rpcs: dummyRpcs,
+        fetchContractCreationTxUsing: {
+          blockscoutApi: { url: "https://flare-explorer.flare.network/" },
+        },
+      }),
       "23294": new SourcifyChain({
         name: "Oasis Sapphire Mainnet",
         chainId: 23294,
@@ -107,7 +119,6 @@ describe("creation-tx APIs (live)", function () {
   });
 
   // Test each fetchContractCreationTxUsing method
-  // We can use the Mainnet to test all below as all support Mainnet
   const testCases: {
     type: FetchContractCreationTxMethod;
     chainId: number;
@@ -117,11 +128,12 @@ describe("creation-tx APIs (live)", function () {
     blockscoutProApi?: boolean;
   }[] = [
     {
+      // Multicall3 on Flare, through Flare's own keyless Blockscout instance
       type: "blockscoutApi",
-      chainId: 1,
-      address: "0x00000000219ab540356cBB839Cbe05303d7705Fa",
+      chainId: 14,
+      address: "0xcA11bde05977b3631167028862bE2a173976CA11",
       txHash:
-        "0xe75fb554e433e03763a1560646ee22dcb74e5274b34c5ad644e7c0f619a7e1d0",
+        "0x7386e8443114246a5e28f379e8a4989dbac79efe291ddb827c193007c5aced98",
     },
     {
       type: "blockscoutApi",

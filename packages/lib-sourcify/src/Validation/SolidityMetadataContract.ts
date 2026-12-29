@@ -8,7 +8,6 @@ import type {
   SolidityJsonInput,
   Metadata,
   MetadataCompilerSettings,
-  MetadataSourceMap,
 } from '@ethereum-sourcify/compilers-types';
 import type {
   ISolidityCompiler,
@@ -31,8 +30,12 @@ import {
   generateVariations,
   groupBy,
   reorderAlphabetically,
-  getVariationsByContentHash,
 } from './variationsUtils';
+import {
+  escapeJsonAsCompiler,
+  replaceSourceValuesInMetadataText,
+  toCompilerJsonString,
+} from './metadataText';
 import { logDebug, logWarn } from '../logger';
 import { convertLibrariesToStdJsonFormat } from '../utils/utils';
 
@@ -44,6 +47,12 @@ export const FETCH_MISSING_DEADLINE_MS = 10 * 60 * 1000;
 
 export class SolidityMetadataContract {
   metadata: Metadata;
+  /**
+   * The compiler's own text of `metadata`, if known. The variation search in
+   * tryToFindPerfectMetadata changes this text, because only the compiler's
+   * exact bytes give the metadata hash in the bytecode.
+   */
+  metadataText?: string;
   name: string;
   path: string;
   providedSources: PathContent[];
@@ -70,8 +79,13 @@ export class SolidityMetadataContract {
     return SolidityMetadataContract.ipfsGateway;
   }
 
-  constructor(metadata: Metadata, providedSources: PathContent[]) {
+  constructor(
+    metadata: Metadata,
+    providedSources: PathContent[],
+    metadataText?: string,
+  ) {
     this.metadata = structuredClone(metadata);
+    this.metadataText = metadataText;
     // These are assigned in `assembleContract`
     this.foundSources = {};
     this.missingSources = {};
@@ -391,8 +405,9 @@ export class SolidityMetadataContract {
 
   /**
    * Function to try to generate variations of the metadata of the contract such that it will match to the hash in the onchain bytecode.
-   * Generates variations of the given source files and replaces the hashes in the metadata with the hashes of the variations.
-   * If found, replaces this.metadata and this.sources with the found variations.
+   * Generates variations of the given source files and replaces the hashes in the metadata text with the hashes of the variations.
+   * It changes only these values in the compiler's own text (this.metadataText), so the escapes and the key order stay as the compiler wrote them.
+   * If found, replaces this.metadata, this.metadataText and this.foundSources with the found variation.
    * Useful for finding perfect matches for known types of variations such as different line endings.
    *
    * @param runtimeBytecode
@@ -416,105 +431,65 @@ export class SolidityMetadataContract {
       },
     );
 
-    const byHash = getVariationsByContentHash(pathContent);
-
     /*
-     * getVariationsByContentHash returns a mapping like this one:
-     * Map({
-     *   keccak256str(variation.content): {
-     *     content,
-     *     path: pathContent.path,
-     *     variation: contentVariator + '.' + endingVariator,
-     *   }
-     * })
-     *
-     * we need to group all the different files by variation:
-     *
+     * Group the variations of all files by variation, e.g.:
      * {
-     *   "1.1": [
-     *     {
-     *       content,
-     *       path: pathContent.path,
-     *       variation: "1.1",
-     *     },
-     *     ...
-     *   ],
-     *   "1.2": [...]
+     *   "1.1": [{ path: "A.sol", content, variation: "1.1" }, { path: "B.sol", ... }],
+     *   "1.2": [...],
      * }
+     * Each group has every file, also when two files have the same content.
      */
-    const byVariation = groupBy(Array.from(byHash.values()), 'variation');
+    const byVariation = groupBy(
+      pathContent.flatMap((file) => generateVariations(file)),
+      'variation',
+    );
 
-    // We should canonicalize the metadata when we are generating "metadata variations" when we have a partial match.
-    // It could be that the user somehow mixed the orderings of the metadata or added whitespaces etc.
-    // For more information read https://github.com/argotorg/sourcify/issues/978
-    const metadata: Metadata = reorderAlphabetically(this.metadata) as Metadata;
+    // Start from the compiler's own text, because only its exact bytes give
+    // the hash in the bytecode. Without that text, rebuild it as well as we
+    // can: sort the keys as solc does (the user could have mixed the order,
+    // see https://github.com/argotorg/sourcify/issues/978) and escape the
+    // characters as solc does.
+    const compilerVersion = this.metadata.compiler.version;
+    const baseText =
+      this.metadataText ??
+      escapeJsonAsCompiler(
+        JSON.stringify(reorderAlphabetically(this.metadata)),
+        compilerVersion,
+      );
+    const toJsonString = (value: string) =>
+      toCompilerJsonString(value, compilerVersion);
 
     // For each variation
-    // 1. replace: "keccak256" and "url" fields in the metadata with the hashes of the variation
-    // 2. take the hash of the modified metadata
-    // 3. Check if this will match the hash in the bytecode
+    // 1. replace the keccak256, the URLs and the content of each source in the
+    //    metadata text with the values of the variation
+    // 2. take the hash of the new text
+    // 3. check if it matches the hash in the bytecode
     for (const sources of Object.values(byVariation)) {
-      metadata.sources = sources.reduce(
-        (sources: MetadataSourceMap, source) => {
-          if (metadata.sources[source.path]) {
-            sources[source.path] = metadata.sources[source.path];
-            sources[source.path].keccak256 = keccak256str(source.content);
-            if (sources[source.path].content) {
-              sources[source.path].content = source.content;
-            }
-            if (sources[source.path].urls) {
-              sources[source.path].urls = sources[source.path].urls?.map(
-                (url: string) => {
-                  if (url.includes('dweb:/ipfs/')) {
-                    return `dweb:/ipfs/${ipfsHash(source.content)}`;
-                  }
-                  if (url.includes('bzz-raw://')) {
-                    // Here swarmBzzr1Hash is always used
-                    // https://github.com/argotorg/solidity/blob/eb2f874eac0aa871236bf5ff04b7937c49809c33/libsolidity/interface/CompilerStack.cpp#L1549
-                    return `bzz-raw://${swarmBzzr1Hash(source.content)}`;
-                  }
-                  return '';
-                },
-              );
-            }
-          }
-          return sources;
-        },
-        {},
+      const variationText = replaceSourceValuesInMetadataText(
+        baseText,
+        this.metadata.sources,
+        sources,
+        toJsonString,
       );
-
-      if (decodedAuxdata?.ipfs) {
-        const compiledMetadataIpfsCID = ipfsHash(JSON.stringify(metadata));
-        if (decodedAuxdata?.ipfs === compiledMetadataIpfsCID) {
-          this.metadata = metadata;
-          this.foundSources = sources.reduce((acc, source) => {
-            acc[source.path] = source.content;
-            return acc;
-          }, {} as StringMap);
-          return true;
-        }
+      if (variationText === undefined) {
+        continue;
       }
-      if (decodedAuxdata?.bzzr1) {
-        const compiledMetadataBzzr1 = swarmBzzr1Hash(JSON.stringify(metadata));
-        if (decodedAuxdata?.bzzr1 === compiledMetadataBzzr1) {
-          this.metadata = metadata;
-          this.foundSources = sources.reduce((acc, source) => {
-            acc[source.path] = source.content;
-            return acc;
-          }, {} as StringMap);
-          return true;
+      const matches =
+        (decodedAuxdata.ipfs !== undefined &&
+          decodedAuxdata.ipfs === ipfsHash(variationText)) ||
+        (decodedAuxdata.bzzr1 !== undefined &&
+          decodedAuxdata.bzzr1 === `0x${swarmBzzr1Hash(variationText)}`) ||
+        (decodedAuxdata.bzzr0 !== undefined &&
+          decodedAuxdata.bzzr0 === swarmBzzr0Hash(variationText));
+      if (matches) {
+        this.metadata = JSON.parse(variationText);
+        if (this.metadataText !== undefined) {
+          this.metadataText = variationText;
         }
-      }
-      if (decodedAuxdata?.bzzr0) {
-        const compiledMetadataBzzr0 = swarmBzzr0Hash(JSON.stringify(metadata));
-        if (decodedAuxdata?.bzzr0 === compiledMetadataBzzr0) {
-          this.metadata = metadata;
-          this.foundSources = sources.reduce((acc, source) => {
-            acc[source.path] = source.content;
-            return acc;
-          }, {} as StringMap);
-          return true;
+        for (const source of sources) {
+          this.foundSources[source.path] = source.content;
         }
+        return true;
       }
     }
     return false;

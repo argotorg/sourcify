@@ -1,5 +1,4 @@
 import type {
-  SourcifyChain,
   ISolidityCompiler,
   SolidityJsonInput,
   VyperJsonInput,
@@ -14,6 +13,7 @@ import type {
 } from "@ethereum-sourcify/lib-sourcify";
 import {
   SolidityMetadataContract,
+  SourcifyChain,
   Verification,
 } from "@ethereum-sourcify/lib-sourcify";
 import { getCreatorTx } from "./utils/contract-creation-util";
@@ -174,8 +174,9 @@ export class VerificationService {
         // We can use the environment variable because it is overwritten by setLogLevel at server startup
         logLevel: process.env.NODE_LOG_LEVEL,
         sourcifyChainInstanceMap,
-        // Workers run in separate threads and do not share this global
+        // Workers run in separate threads and do not share these globals
         ipfsGateway: SolidityMetadataContract.getGlobalIpfsGateway(),
+        rpcTimeout: SourcifyChain.getGlobalRpcTimeout(),
         solcRepoPath: options.solcRepoPath,
         solJsonRepoPath: options.solJsonRepoPath,
         vyperRepoPath: options.vyperRepoPath,

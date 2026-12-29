@@ -97,7 +97,9 @@ export namespace Tables {
       userdoc: Nullable<Userdoc> | Record<string, never>;
       devdoc: Nullable<Devdoc> | Record<string, never>;
       storageLayout: Nullable<StorageLayout | VyperStorageLayout>;
-      transientStorageLayout: Nullable<TransientStorageLayout>;
+      transientStorageLayout: Nullable<
+        TransientStorageLayout | VyperStorageLayout
+      >;
       sources: Nullable<CompilationArtifactsSources>;
     };
     compiler_settings: Omit<
@@ -733,6 +735,22 @@ export function bytesFromString<T extends BytesTypes>(
   return Buffer.from(stringWithout0x, "hex") as T;
 }
 
+/**
+ * The metadata text to store in compiled_contracts_metadata: the compiler's
+ * own string when the compilation has it, because only that text hashes to
+ * the metadata hash in the bytecode. Otherwise the JSON serialization of the
+ * metadata object, as before.
+ */
+export function getMetadataText(
+  verification: VerificationExport,
+): string | undefined {
+  const { metadata, metadataText } = verification.compilation;
+  if (metadataText !== undefined) {
+    return metadataText;
+  }
+  return metadata === undefined ? undefined : JSON.stringify(metadata);
+}
+
 // Use the transformations array to normalize the library transformations in both runtime and creation recompiled bytecodes
 // Normalization for recompiled bytecodes means:
 //   Runtime bytecode:
@@ -909,9 +927,7 @@ export async function getDatabaseColumnsFromVerification(
       (compilerOutput as SolidityOutputContract)?.storageLayout ||
       (compilerOutput as VyperOutputContract)?.layout?.storage_layout ||
       null,
-    transientStorageLayout:
-      (compilerOutput as SolidityOutputContract)?.transientStorageLayout ||
-      null,
+    transientStorageLayout: compilerOutput?.transientStorageLayout ?? null,
     sources: verification.compilation.compilerOutput?.sources || null,
   };
   const creationCodeArtifacts = {

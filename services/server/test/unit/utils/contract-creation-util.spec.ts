@@ -224,6 +224,7 @@ describe("contract creation util", function () {
         getBytecode: sinon.stub(),
         getBlock: sinon.stub(),
         getTxReceipt: sinon.stub(),
+        getCreatedAddressesFromBlockTraces: sinon.stub(),
         chainId: 1,
       } as any;
     });
@@ -406,6 +407,192 @@ describe("contract creation util", function () {
       );
 
       chai.expect(result).to.be.null;
+    });
+
+    describe("factory deployments", function () {
+      const contractAddress = "0x1234567890123456789012345678901234567890";
+      const factoryTxHash =
+        "0xfac7041234567890abcdef1234567890abcdef1234567890abcdef1234567890";
+      const CONTRACT_BLOCK = 500;
+
+      beforeEach(() => {
+        (mockSourcifyChain.getBlockNumber as sinon.SinonStub).resolves(1000);
+        (mockSourcifyChain.getBytecode as sinon.SinonStub).callsFake(
+          async (_address, blockNumber) =>
+            blockNumber >= CONTRACT_BLOCK ? "0x1234" : "0x",
+        );
+        (mockSourcifyChain.getBlock as sinon.SinonStub).resolves({
+          prefetchedTransactions: [
+            { hash: "0xother1", to: null },
+            { hash: factoryTxHash, to: "0xfactory" },
+          ],
+          number: CONTRACT_BLOCK,
+        });
+        (mockSourcifyChain.getTxReceipt as sinon.SinonStub).resolves({
+          contractAddress: "0xdifferentaddress",
+        });
+      });
+
+      it("should find a factory creation transaction in the block traces", async function () {
+        (mockSourcifyChain as any).traceSupport = true;
+        (
+          mockSourcifyChain.getCreatedAddressesFromBlockTraces as sinon.SinonStub
+        ).resolves({
+          "0xother1": ["0xaaaa000000000000000000000000000000000000"],
+          [factoryTxHash]: [contractAddress],
+        });
+
+        const result = await findContractCreationTxByBinarySearch(
+          mockSourcifyChain,
+          contractAddress,
+        );
+
+        chai.expect(result).to.equal(factoryTxHash);
+        chai.expect(
+          (
+            mockSourcifyChain.getCreatedAddressesFromBlockTraces as sinon.SinonStub
+          ).calledOnceWith(CONTRACT_BLOCK),
+        ).to.be.true;
+      });
+
+      it("should not trace the block when a tx with tx.to === null created the contract", async function () {
+        (mockSourcifyChain as any).traceSupport = true;
+        (mockSourcifyChain.getTxReceipt as sinon.SinonStub).resolves({
+          contractAddress,
+        });
+
+        const result = await findContractCreationTxByBinarySearch(
+          mockSourcifyChain,
+          contractAddress,
+        );
+
+        chai.expect(result).to.equal("0xother1");
+        chai.expect(
+          (
+            mockSourcifyChain.getCreatedAddressesFromBlockTraces as sinon.SinonStub
+          ).called,
+        ).to.be.false;
+      });
+
+      it("should not trace the block when the chain has no trace support", async function () {
+        const result = await findContractCreationTxByBinarySearch(
+          mockSourcifyChain,
+          contractAddress,
+        );
+
+        chai.expect(result).to.be.null;
+        chai.expect(
+          (
+            mockSourcifyChain.getCreatedAddressesFromBlockTraces as sinon.SinonStub
+          ).called,
+        ).to.be.false;
+      });
+
+      it("should return null when the block traces do not contain the contract", async function () {
+        (mockSourcifyChain as any).traceSupport = true;
+        (
+          mockSourcifyChain.getCreatedAddressesFromBlockTraces as sinon.SinonStub
+        ).resolves({
+          [factoryTxHash]: ["0xaaaa000000000000000000000000000000000000"],
+        });
+
+        const result = await findContractCreationTxByBinarySearch(
+          mockSourcifyChain,
+          contractAddress,
+        );
+
+        chai.expect(result).to.be.null;
+      });
+
+      it("should return null and log the error when the trace call fails", async function () {
+        (mockSourcifyChain as any).traceSupport = true;
+        (
+          mockSourcifyChain.getCreatedAddressesFromBlockTraces as sinon.SinonStub
+        ).rejects(new Error("trace failed"));
+        const infoStub = sandbox.stub(logger, "info");
+
+        const result = await findContractCreationTxByBinarySearch(
+          mockSourcifyChain,
+          contractAddress,
+        );
+
+        chai.expect(result).to.be.null;
+        const notFoundCall = infoStub
+          .getCalls()
+          .map((call) => call.args as any[])
+          .find(
+            (args) =>
+              args[0] ===
+              "Could not find creation transaction with binary search",
+          );
+        chai.expect(notFoundCall?.[1]).to.include({
+          traceSupport: true,
+          traceError: "trace failed",
+        });
+      });
+    });
+
+    it("should log the chain id and the search count when it finds the transaction", async function () {
+      const contractAddress = "0x1234567890123456789012345678901234567890";
+      (mockSourcifyChain.getBlockNumber as sinon.SinonStub).resolves(1000);
+      (mockSourcifyChain.getBytecode as sinon.SinonStub).resolves("0x1234");
+      (mockSourcifyChain.getBlock as sinon.SinonStub).resolves({
+        prefetchedTransactions: [{ hash: "0xcreation", to: null }],
+        number: 0,
+      });
+      (mockSourcifyChain.getTxReceipt as sinon.SinonStub).resolves({
+        contractAddress,
+      });
+      const infoStub = sandbox.stub(logger, "info");
+
+      await findContractCreationTxByBinarySearch(
+        mockSourcifyChain,
+        contractAddress,
+      );
+
+      const foundCall = infoStub
+        .getCalls()
+        .map((call) => call.args as any[])
+        .find(
+          (args) =>
+            args[0] ===
+            "Found contract creation transaction using binary search",
+        );
+      chai.expect(foundCall?.[1]).to.include({
+        chainId: 1,
+        binarySearchCount: 10,
+        foundWith: "receipt",
+      });
+    });
+
+    it("should log the chain id and the search count when the search fails", async function () {
+      const contractAddress = "0x1234567890123456789012345678901234567890";
+      (mockSourcifyChain.getBlockNumber as sinon.SinonStub).resolves(1000);
+      (mockSourcifyChain.getBytecode as sinon.SinonStub).callsFake(
+        async (_address, blockNumber) => {
+          if (blockNumber < 400) throw new Error("RPC failed");
+          return "0x1234";
+        },
+      );
+      const warnStub = sandbox.stub(logger, "warn");
+
+      const result = await findContractCreationTxByBinarySearch(
+        mockSourcifyChain,
+        contractAddress,
+      );
+
+      chai.expect(result).to.be.null;
+      const errorCall = warnStub
+        .getCalls()
+        .map((call) => call.args as any[])
+        .find(
+          (args) => args[0] === "Error in binary search for contract creation",
+        );
+      chai.expect(errorCall?.[1]).to.include({
+        chainId: 1,
+        binarySearchCount: 1,
+        error: "RPC failed",
+      });
     });
 
     it("should timeout when binary search takes too long", async function () {

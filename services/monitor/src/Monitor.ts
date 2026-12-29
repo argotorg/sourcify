@@ -157,6 +157,8 @@ export default class Monitor extends EventEmitter {
   };
 }
 
+const MASK = "***";
+
 export function authenticateRpcs(chain: MonitorChain): SourcifyRpc[] {
   return chain.rpc.map((rpc) => {
     if (typeof rpc === "string") {
@@ -175,9 +177,9 @@ export function authenticateRpcs(chain: MonitorChain): SourcifyRpc[] {
             },
           ],
         };
-        return { rpc: fetchRequestRpc };
+        return { rpc: fetchRequestRpc, maskedUrl: rpc };
       }
-      return { rpc };
+      return { rpc, maskedUrl: rpc };
     }
     if (rpc?.type === "ApiKey") {
       const apiKey = process.env[rpc.apiKeyEnvName] || "";
@@ -187,6 +189,8 @@ export function authenticateRpcs(chain: MonitorChain): SourcifyRpc[] {
         );
       }
       let secretUrl = rpc.url.replace("{API_KEY}", apiKey);
+      // lib-sourcify logs this URL with each RPC failure. It shows no part of a secret.
+      let maskedUrl = rpc.url.replace("{API_KEY}", MASK);
       if (rpc?.subDomainEnvName) {
         // subDomain is optional
         const subDomain = process.env[rpc.subDomainEnvName];
@@ -196,9 +200,11 @@ export function authenticateRpcs(chain: MonitorChain): SourcifyRpc[] {
           );
         }
         secretUrl = secretUrl.replace("{SUBDOMAIN}", subDomain);
+        maskedUrl = maskedUrl.replace("{SUBDOMAIN}", MASK);
       }
       return {
         rpc: secretUrl,
+        maskedUrl,
         ...(rpc.traceSupport ? { traceSupport: rpc.traceSupport } : {}),
       };
     }

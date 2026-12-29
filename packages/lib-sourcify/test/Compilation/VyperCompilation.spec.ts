@@ -13,10 +13,39 @@ import {
 import { PreRunCompilation } from '../../src/Compilation/PreRunCompilation';
 import { returnLegacyVyperImmutableReferences } from '../../src/Compilation/legacyVyperImmutablesHelpers';
 import { vyperCompiler } from '../utils';
+import { Verification } from '../../src/Verification/Verification';
+import { SourcifyChain } from '../../src/SourcifyChain/SourcifyChain';
 
 chai.use(chaiAsPromised);
 
 describe('VyperCompilation', () => {
+  it('exports the native Vyper transient storage layout', async () => {
+    const compilation = new VyperCompilation(
+      vyperCompiler,
+      '0.4.1+commit.8a93dd27',
+      {
+        language: 'Vyper',
+        sources: { 'test.vy': { content: 'scratch: transient(uint256)\n' } },
+        settings: { evmVersion: 'cancun', outputSelection: {} },
+      },
+      { path: 'test.vy', name: 'test' },
+    );
+    await compilation.compile();
+    const chain = new SourcifyChain({
+      chainId: 31337,
+      name: 'test',
+      supported: true,
+      rpcs: [{ rpc: 'http://localhost:1' }],
+    });
+    const output = new Verification(
+      compilation,
+      chain,
+      '0x0000000000000000000000000000000000000001',
+    ).export().compilation.contractCompilerOutput;
+    expect(output.transientStorageLayout).to.deep.equal({
+      scratch: { type: 'uint256', slot: 1, n_slots: 1 },
+    });
+  });
   it('should compile a simple Vyper contract', async () => {
     const contractPath = path.join(
       __dirname,
@@ -755,6 +784,24 @@ function outputsFor(version: string): string[] {
 }
 
 describe('VyperCompilation outputSelection version gating', () => {
+  it('requests layout starting at the first native formatter', () => {
+    expect(outputsFor('0.4.1b3')).not.to.include('layout');
+    expect(outputsFor('0.4.1b4')).to.include('layout');
+    expect(outputsFor('0.4.1rc1')).to.include('layout');
+  });
+
+  it('provides sibling selections only for compilers which require them', () => {
+    for (const version of ['0.3.10', '0.4.1']) {
+      const compilation = makeCompilation(version);
+      compilation.jsonInput.sources = { 'sibling.vy': { content: '' } };
+      compilation.initVyperJsonInput();
+      const selection = compilation.jsonInput.settings!.outputSelection;
+      expect(selection['test.vy']).to.include('abi');
+      expect(selection['sibling.vy']).to.deep.equal(
+        version === '0.3.10' ? ['ast'] : undefined,
+      );
+    }
+  });
   it('0.1.x: excludes userdoc, devdoc, layout, evm.bytecode.sourceMap', () => {
     const outputs = outputsFor('0.1.0b16+commit.5e4a94a');
     expect(outputs).to.not.include('userdoc');

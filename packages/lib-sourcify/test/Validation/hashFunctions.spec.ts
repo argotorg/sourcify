@@ -8,6 +8,9 @@ import {
   swarmBzzr0Hash,
   swarmBzzr1Hash,
 } from '../../src/Validation/hashFunctions/swarmHash';
+import { SolidityCompilation } from '../../src/Compilation/SolidityCompilation';
+import { AuxdataStyle, decode } from '@ethereum-sourcify/bytecode-utils';
+import { solc } from '../utils';
 
 // Reference values come from the Solidity compiler tests:
 // https://github.com/argotorg/solidity/blob/develop/test/libsolutil/IpfsHash.cpp
@@ -75,6 +78,97 @@ describe('hashFunctions', () => {
     it('should hash empty content', () => {
       expect(swarmBzzr0Hash('')).to.equal(BZZR0_EMPTY_HASH);
     });
+
+    // Reference values from test_zeros in the Solidity compiler tests (see
+    // the link above). They cover the 4096-byte chunk boundaries.
+    const zeroVectors: [number, string][] = [
+      [
+        0x1000 - 1,
+        '32f0faabc4265ac238cd945087133ce3d7e9bb2e536053a812b5373c54043adb',
+      ],
+      [
+        0x1000,
+        '411dd45de7246e94589ff5888362c41e85bd3e582a92d0fda8f0e90b76439bec',
+      ],
+      [
+        0x1000 + 1,
+        '69754a0098432bbc2e84fe1205276870748a61a065ab6ef44d6a2e7b13ce044d',
+      ],
+      [
+        0x2000 - 1,
+        '69ad3c581043404f775ffa8d6f1b25ad4a9ee812971190e90209c0966116a321',
+      ],
+      [
+        0x2000,
+        'f00222373ff82d0a178dc6271c78953e9c88f74130a52d401f5ec51475f63c43',
+      ],
+      [
+        0x2000 + 1,
+        '86d6773e79e02fd8145ee1aedba89ace0c15f2566db1249654000039a9a134bf',
+      ],
+      [
+        0x80000,
+        'cc0854fe2c6b98e920d5c14b1a88e6d4223e55b8f78883f60939aa2485e361bf',
+      ],
+      [
+        0x80020,
+        'ee9ffca246e70d3704740ba4df450fa6988d14a1c2439c7e734c7a77a4eb6fd3',
+      ],
+      [
+        0x800020,
+        '78b90b20c90559fb904535181a7c28929ea2f30a2329dbc25232de579709f12f',
+      ],
+      [
+        2095104,
+        'a9958184589fc11b4027a4c233e777ebe2e99c66f96b74aef2a0638a94dd5439',
+      ],
+    ];
+    for (const [length, expected] of zeroVectors) {
+      it(`should hash ${length} zero bytes as solc does`, () => {
+        expect(swarmBzzr0Hash('\0'.repeat(length))).to.equal(`0x${expected}`);
+      });
+    }
+
+    for (const [name, content] of [
+      [
+        'a small contract',
+        'pragma solidity >=0.4.0;\ncontract A {\n  function f() public pure returns (uint256) { return 1; }\n}\n',
+      ],
+      [
+        'a source and metadata larger than 4096 bytes',
+        'pragma solidity >=0.4.0;\n// ' +
+          'x'.repeat(5000) +
+          '\ncontract A {\n  /// @notice ' +
+          'y'.repeat(4500) +
+          '\n  function f() public pure returns (uint256) { return 1; }\n}\n',
+      ],
+    ]) {
+      it(`should match the hashes that solc 0.4.26 wrote for ${name}`, async () => {
+        const compilation = new SolidityCompilation(
+          solc,
+          '0.4.26+commit.4563c3fc',
+          {
+            language: 'Solidity',
+            sources: { 'A.sol': { content } },
+            settings: {
+              optimizer: { enabled: false, runs: 200 },
+              outputSelection: {},
+            },
+          },
+          { name: 'A', path: 'A.sol' },
+        );
+        await compilation.compile();
+        const metadataText = compilation.metadataText as string;
+        // The metadata hash in the bytecode
+        expect(
+          decode(compilation.runtimeBytecode, AuxdataStyle.SOLIDITY).bzzr0,
+        ).to.equal(swarmBzzr0Hash(metadataText));
+        // The source URL in the metadata
+        expect(JSON.parse(metadataText).sources['A.sol'].urls).to.deep.equal([
+          `bzzr://${swarmBzzr0Hash(content).slice(2)}`,
+        ]);
+      });
+    }
   });
 
   describe('swarmBzzr1Hash', () => {

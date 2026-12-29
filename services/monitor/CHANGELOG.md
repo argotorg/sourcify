@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## sourcify-monitor@1.6.10 - 2026-12-17
+
+- chore(monitor): remove dead RPCs, Scroll and Arbitrum Nova from the chain list (#3114)
+- fix(monitor): skip traces of empty blocks, retry a failed chain start, log RPC URLs (#3115)
+- Update dependencies
+
 ## sourcify-monitor@1.6.9 - 2026-12-03
 
 - Update dependencies

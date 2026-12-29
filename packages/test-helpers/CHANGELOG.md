@@ -1,3 +1,7 @@
+## @ethereum-sourcify/test-helpers@1.0.11 - 2026-12-17
+
+- Update dependencies
+
 ## @ethereum-sourcify/test-helpers@1.0.10 - 2026-12-03
 
 - Update dependencies
