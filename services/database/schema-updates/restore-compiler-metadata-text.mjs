@@ -14,12 +14,9 @@
  *   1. It reads only rows that contain a non-ASCII character (byte length
  *      differs from character length) or a DEL character (U+007F). Only those
  *      rows can be affected.
- *   2. It escapes every non-ASCII UTF-16 code unit as \uXXXX (lowercase hex),
- *      as solc does. Characters outside the BMP become surrogate pairs.
- *      solc 0.8.26 and later (nlohmann::json) also escape DEL. If the text
- *      has a DEL character and the first form does not give the hash, the
- *      script tries the form with DEL escaped too. The hash check in step 4
- *      decides, so the script does not need to read the compiler version.
+ *   2. It escapes the characters that the solc version of the row escapes, with
+ *      escapeJsonAsCompiler from lib-sourcify: every non-ASCII UTF-16 code
+ *      unit, and from solc 0.8.26 also DEL.
  *   3. It decodes the CBOR auxdata at the end of the compilation's runtime
  *      bytecode and takes the IPFS hash. This is the metadata hash of the
  *      contract itself.
@@ -34,6 +31,10 @@
  * out of step 1. Only a row from solc 0.8.25 or earlier with a raw DEL stays
  * in step 1; it already gives its hash and is counted as alreadyMatches.
  * Use --start-after to continue after the last logged compilation id.
+ *
+ * Prerequisite: the script imports lib-sourcify and bytecode-utils from this
+ * repository, so build them first, in the root directory:
+ *   npm install && npx lerna run build
  *
  * Run it after deploying the server version that stores the compiler's
  * metadata text, so no new rows with the old form arrive.
@@ -61,7 +62,7 @@ import libSourcify from "@ethereum-sourcify/lib-sourcify";
 import { logger } from "./logger.js";
 
 const { AuxdataStyle, decode } = bytecodeUtils;
-const { ipfsHash } = libSourcify;
+const { escapeJsonAsCompiler, ipfsHash } = libSourcify;
 const { Pool } = pg;
 dotenv.config({ path: "../.env" });
 
@@ -102,22 +103,6 @@ const parsePositiveInt = (value, fallback) => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
-const DEL = "\u007f";
-
-/**
- * Escapes characters as solc does: \uXXXX with lowercase hex, one escape per
- * UTF-16 code unit. solc 0.4.24 to 0.8.25 (jsoncpp) escape from U+0080;
- * solc 0.8.26 and later (nlohmann::json) escape from U+007F, so DEL too.
- * A JSON string cannot contain a raw character below 0x20, so with
- * escapeDel the text has only printable ASCII after this.
- */
-export function escapeAsSolc(text, { escapeDel }) {
-  return text.replace(
-    escapeDel ? /[\u007f-\uffff]/g : /[\u0080-\uffff]/g,
-    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
-  );
-}
-
 /**
  * Returns the IPFS hash in the CBOR auxdata at the end of the bytecode, or
  * the reason why there is none.
@@ -142,7 +127,7 @@ export function getIpfsHashFromBytecodeTail(bytecodeTail) {
  * Decides what to do with one stored row. Returns the escaped text when it
  * gives the IPFS hash in the bytecode, otherwise the reason to skip the row.
  */
-export function checkRow(metadataText, bytecodeTail) {
+export function checkRow(metadataText, bytecodeTail, compilerVersion) {
   if (!bytecodeTail) {
     return { reason: "noBytecode" };
   }
@@ -153,14 +138,8 @@ export function checkRow(metadataText, bytecodeTail) {
   if (ipfsHash(metadataText) === fromBytecode.ipfs) {
     return { reason: "alreadyMatches" };
   }
-  const forms = [escapeAsSolc(metadataText, { escapeDel: false })];
-  if (metadataText.includes(DEL)) {
-    forms.push(escapeAsSolc(metadataText, { escapeDel: true }));
-  }
-  const escapedText = forms.find(
-    (form) => ipfsHash(form) === fromBytecode.ipfs,
-  );
-  if (escapedText === undefined) {
+  const escapedText = escapeJsonAsCompiler(metadataText, compilerVersion);
+  if (ipfsHash(escapedText) !== fromBytecode.ipfs) {
     return { reason: "noMatchAfterEscape" };
   }
   return { escapedText };
@@ -248,6 +227,7 @@ program
       const candidates = await activePool.query(
         `SELECT ccm.compilation_id,
                 ccm.metadata::text AS metadata_text,
+                cc.version,
                 substring(c.code FROM greatest(1, octet_length(c.code) - $3 + 1))
                   AS runtime_tail
          FROM ${schema}.compiled_contracts_metadata ccm
@@ -268,7 +248,7 @@ program
         const tail = row.runtime_tail
           ? "0x" + row.runtime_tail.toString("hex")
           : null;
-        const result = checkRow(row.metadata_text, tail);
+        const result = checkRow(row.metadata_text, tail, row.version);
         if (result.escapedText) {
           ids.push(row.compilation_id);
           newTexts.push(result.escapedText);

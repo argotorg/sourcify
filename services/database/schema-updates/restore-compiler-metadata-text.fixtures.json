@@ -1,0 +1,20 @@
+[
+  {
+    "name": "non-ASCII characters",
+    "version": "0.8.25+commit.b61c2a91",
+    "compilerText": "{\"compiler\":{\"version\":\"0.8.25+commit.b61c2a91\"},\"language\":\"Solidity\",\"output\":{\"abi\":[{\"inputs\":[],\"name\":\"f\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"}],\"devdoc\":{\"kind\":\"dev\",\"methods\":{},\"version\":1},\"userdoc\":{\"kind\":\"user\",\"methods\":{\"f()\":{\"notice\":\"It\\u2019s caf\\u00e9 \\ud83d\\ude00\"}},\"version\":1}},\"settings\":{\"compilationTarget\":{\"C.sol\":\"C\"},\"evmVersion\":\"cancun\",\"libraries\":{},\"metadata\":{\"bytecodeHash\":\"ipfs\"},\"optimizer\":{\"enabled\":false,\"runs\":200},\"remappings\":[]},\"sources\":{\"C.sol\":{\"keccak256\":\"0x8b8ebbb5d9e9b87ae5884ca7d56d79776bcb5cf4cfdf3f754b99ff2e1c6e7a45\",\"license\":\"MIT\",\"urls\":[\"bzz-raw://f498a70b9bc9ba20a5cfd8e05b54f1e50fc62304c2f4fd8dddfe49be9ab26391\",\"dweb:/ipfs/QmZCyzG2RcEmJsAmeGZCm8ZuGAFV5PdvKD5L4Lxxm3hrrs\"]}},\"version\":1}",
+    "runtimeBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c806326121ff014602a575b5f80fd5b60306032565b005b56fea26469706673582212207a04276a789c24cc0a43e4c1442c9781b2cf873da97558ff5f35610c3d2d1def64736f6c63430008190033"
+  },
+  {
+    "name": "DEL, which solc 0.8.25 writes raw",
+    "version": "0.8.25+commit.b61c2a91",
+    "compilerText": "{\"compiler\":{\"version\":\"0.8.25+commit.b61c2a91\"},\"language\":\"Solidity\",\"output\":{\"abi\":[{\"inputs\":[],\"name\":\"f\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"}],\"devdoc\":{\"kind\":\"dev\",\"methods\":{},\"version\":1},\"userdoc\":{\"kind\":\"user\",\"methods\":{\"f()\":{\"notice\":\"a\u007fb\"}},\"version\":1}},\"settings\":{\"compilationTarget\":{\"C.sol\":\"C\"},\"evmVersion\":\"cancun\",\"libraries\":{},\"metadata\":{\"bytecodeHash\":\"ipfs\"},\"optimizer\":{\"enabled\":false,\"runs\":200},\"remappings\":[]},\"sources\":{\"C.sol\":{\"keccak256\":\"0xa4a80d0fa689d38d646072d84a37ca8f5363a46a1879a6f2a2647feb0f85c9c6\",\"license\":\"MIT\",\"urls\":[\"bzz-raw://3ab10a6ec440499dd5f5d25d30be8c7a598daf55adfd788d1b3d2f34357bc510\",\"dweb:/ipfs/QmaFc7z5teKonuEoibKjdKdHBha9n6NtG5u18YNFWEcqqb\"]}},\"version\":1}",
+    "runtimeBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c806326121ff014602a575b5f80fd5b60306032565b005b56fea2646970667358221220fc67d6bab2ae0373901c056fa1d80e0ce6166a28046bec3f27db7a3f6bce06c964736f6c63430008190033"
+  },
+  {
+    "name": "DEL, which solc 0.8.26 escapes",
+    "version": "0.8.26+commit.8a97fa7a",
+    "compilerText": "{\"compiler\":{\"version\":\"0.8.26+commit.8a97fa7a\"},\"language\":\"Solidity\",\"output\":{\"abi\":[{\"inputs\":[],\"name\":\"f\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"}],\"devdoc\":{\"kind\":\"dev\",\"methods\":{},\"version\":1},\"userdoc\":{\"kind\":\"user\",\"methods\":{\"f()\":{\"notice\":\"a\\u007fb\"}},\"version\":1}},\"settings\":{\"compilationTarget\":{\"C.sol\":\"C\"},\"evmVersion\":\"cancun\",\"libraries\":{},\"metadata\":{\"bytecodeHash\":\"ipfs\"},\"optimizer\":{\"enabled\":false,\"runs\":200},\"remappings\":[]},\"sources\":{\"C.sol\":{\"keccak256\":\"0xa4a80d0fa689d38d646072d84a37ca8f5363a46a1879a6f2a2647feb0f85c9c6\",\"license\":\"MIT\",\"urls\":[\"bzz-raw://3ab10a6ec440499dd5f5d25d30be8c7a598daf55adfd788d1b3d2f34357bc510\",\"dweb:/ipfs/QmaFc7z5teKonuEoibKjdKdHBha9n6NtG5u18YNFWEcqqb\"]}},\"version\":1}",
+    "runtimeBytecode": "0x6080604052348015600e575f80fd5b50600436106026575f3560e01c806326121ff014602a575b5f80fd5b60306032565b005b56fea26469706673582212207b912db66c8e9ec97a7dea9aac9ffb5b51d9de92b9c2ae12c0f41bbf061214f464736f6c634300081a0033"
+  }
+]
