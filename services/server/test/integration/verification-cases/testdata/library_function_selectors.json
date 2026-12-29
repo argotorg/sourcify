@@ -1,0 +1,343 @@
+{
+  "_comment": "A library whose function selectors differ from its ABI (issue 3123): struct parameter, storage parameters, a state-changing function, enum and contract parameters. Sourcify must store the selectors from evm.methodIdentifiers.",
+  "onchain": {
+    "creationBytecode": "0x6102ad610034600b8282823980515f1a607314602857634e487b7160e01b5f525f60045260245ffd5b305f52607381538281f3fe7300000000000000000000000000000000000000003014608060405260043610610060575f3560e01c8063ad7bf60614610064578063caf31d8114610085578063e09132df146100af578063eee97206146100d0578063f56c3198146100e3575b5f5ffd5b81801561006f575f5ffd5b5061008361007e366004610190565b6100f5565b005b6100986100933660046101b0565b610158565b60405160ff90911681526020015b60405180910390f35b6100c26100bd3660046101f5565b610174565b6040519081526020016100a6565b6100c26100de36600461020e565b610184565b6100c26100f136600461020e565b5490565b606481111561011e57604051630fa6ad5f60e11b81526004810182905260240160405180910390fd5b8082556040518181527fc6d8c0af6d21f291e7c359603aa97e0ed500f04db6e983b9fce75a91c6b8da6b9060200160405180910390a15050565b5f82600181111561016b5761016b610225565b90505b92915050565b5f61016e6020830135833561024d565b5f61016e826002610260565b5f5f604083850312156101a1575f5ffd5b50508035926020909101359150565b5f5f604083850312156101c1575f5ffd5b8235600281106101cf575f5ffd5b915060208301356001600160a01b03811681146101ea575f5ffd5b809150509250929050565b5f6040828403128015610206575f5ffd5b509092915050565b5f6020828403121561021e575f5ffd5b5035919050565b634e487b7160e01b5f52602160045260245ffd5b634e487b7160e01b5f52601160045260245ffd5b8082018082111561016e5761016e610239565b808202811582820484141761016e5761016e61023956fea2646970667358221220c913a79558af77c109864d2f77066aea799921385e49588e0b6fc07ad29380d264736f6c634300081e0033",
+    "deployedBytecode": "0x735fbdb2315678afecb367f032d93f642f64180aa33014608060405260043610610060575f3560e01c8063ad7bf60614610064578063caf31d8114610085578063e09132df146100af578063eee97206146100d0578063f56c3198146100e3575b5f5ffd5b81801561006f575f5ffd5b5061008361007e366004610190565b6100f5565b005b6100986100933660046101b0565b610158565b60405160ff90911681526020015b60405180910390f35b6100c26100bd3660046101f5565b610174565b6040519081526020016100a6565b6100c26100de36600461020e565b610184565b6100c26100f136600461020e565b5490565b606481111561011e57604051630fa6ad5f60e11b81526004810182905260240160405180910390fd5b8082556040518181527fc6d8c0af6d21f291e7c359603aa97e0ed500f04db6e983b9fce75a91c6b8da6b9060200160405180910390a15050565b5f82600181111561016b5761016b610225565b90505b92915050565b5f61016e6020830135833561024d565b5f61016e826002610260565b5f5f604083850312156101a1575f5ffd5b50508035926020909101359150565b5f5f604083850312156101c1575f5ffd5b8235600281106101cf575f5ffd5b915060208301356001600160a01b03811681146101ea575f5ffd5b809150509250929050565b5f6040828403128015610206575f5ffd5b509092915050565b5f6020828403121561021e575f5ffd5b5035919050565b634e487b7160e01b5f52602160045260245ffd5b634e487b7160e01b5f52601160045260245ffd5b8082018082111561016e5761016e610239565b808202811582820484141761016e5761016e61023956fea2646970667358221220c913a79558af77c109864d2f77066aea799921385e49588e0b6fc07ad29380d264736f6c634300081e0033"
+  },
+  "input": {
+    "stdJsonInput": {
+      "language": "Solidity",
+      "sources": {
+        "contracts/SelectorLib.sol": {
+          "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\ninterface IToken {}\n\nlibrary SelectorLib {\n    struct Point {\n        uint256 x;\n        uint256 y;\n    }\n    struct Data {\n        uint256 value;\n    }\n    enum Color {\n        Red,\n        Green\n    }\n\n    event Stored(uint256 value);\n    error TooLarge(uint256 value);\n\n    // In the ABI, but the ABI writes the struct as a tuple\n    function add(Point calldata p) external pure returns (uint256) {\n        return p.x + p.y;\n    }\n\n    // Not in the ABI: storage parameter, and not view or pure\n    function set(Data storage d, uint256 v) external {\n        if (v > 100) revert TooLarge(v);\n        d.value = v;\n        emit Stored(v);\n    }\n\n    // Not in the ABI: storage parameter\n    function get(Data storage d) external view returns (uint256) {\n        return d.value;\n    }\n\n    // In the ABI, but with types that ethers cannot parse\n    function colorOf(Color c, IToken) external pure returns (uint8) {\n        return uint8(c);\n    }\n\n    // The same in the ABI and in methodIdentifiers\n    function double(uint256 a) external pure returns (uint256) {\n        return a * 2;\n    }\n}\n"
+        }
+      },
+      "settings": {
+        "optimizer": {
+          "enabled": true,
+          "runs": 200
+        },
+        "evmVersion": "cancun"
+      }
+    },
+    "compilerVersion": "0.8.30+commit.73712a01",
+    "contractIdentifier": "contracts/SelectorLib.sol:SelectorLib"
+  },
+  "output": {
+    "creationBytecode": "0x6102ad610034600b8282823980515f1a607314602857634e487b7160e01b5f525f60045260245ffd5b305f52607381538281f3fe7300000000000000000000000000000000000000003014608060405260043610610060575f3560e01c8063ad7bf60614610064578063caf31d8114610085578063e09132df146100af578063eee97206146100d0578063f56c3198146100e3575b5f5ffd5b81801561006f575f5ffd5b5061008361007e366004610190565b6100f5565b005b6100986100933660046101b0565b610158565b60405160ff90911681526020015b60405180910390f35b6100c26100bd3660046101f5565b610174565b6040519081526020016100a6565b6100c26100de36600461020e565b610184565b6100c26100f136600461020e565b5490565b606481111561011e57604051630fa6ad5f60e11b81526004810182905260240160405180910390fd5b8082556040518181527fc6d8c0af6d21f291e7c359603aa97e0ed500f04db6e983b9fce75a91c6b8da6b9060200160405180910390a15050565b5f82600181111561016b5761016b610225565b90505b92915050565b5f61016e6020830135833561024d565b5f61016e826002610260565b5f5f604083850312156101a1575f5ffd5b50508035926020909101359150565b5f5f604083850312156101c1575f5ffd5b8235600281106101cf575f5ffd5b915060208301356001600160a01b03811681146101ea575f5ffd5b809150509250929050565b5f6040828403128015610206575f5ffd5b509092915050565b5f6020828403121561021e575f5ffd5b5035919050565b634e487b7160e01b5f52602160045260245ffd5b634e487b7160e01b5f52601160045260245ffd5b8082018082111561016e5761016e610239565b808202811582820484141761016e5761016e61023956fea2646970667358221220c913a79558af77c109864d2f77066aea799921385e49588e0b6fc07ad29380d264736f6c634300081e0033",
+    "deployedBytecode": "0x7300000000000000000000000000000000000000003014608060405260043610610060575f3560e01c8063ad7bf60614610064578063caf31d8114610085578063e09132df146100af578063eee97206146100d0578063f56c3198146100e3575b5f5ffd5b81801561006f575f5ffd5b5061008361007e366004610190565b6100f5565b005b6100986100933660046101b0565b610158565b60405160ff90911681526020015b60405180910390f35b6100c26100bd3660046101f5565b610174565b6040519081526020016100a6565b6100c26100de36600461020e565b610184565b6100c26100f136600461020e565b5490565b606481111561011e57604051630fa6ad5f60e11b81526004810182905260240160405180910390fd5b8082556040518181527fc6d8c0af6d21f291e7c359603aa97e0ed500f04db6e983b9fce75a91c6b8da6b9060200160405180910390a15050565b5f82600181111561016b5761016b610225565b90505b92915050565b5f61016e6020830135833561024d565b5f61016e826002610260565b5f5f604083850312156101a1575f5ffd5b50508035926020909101359150565b5f5f604083850312156101c1575f5ffd5b8235600281106101cf575f5ffd5b915060208301356001600160a01b03811681146101ea575f5ffd5b809150509250929050565b5f6040828403128015610206575f5ffd5b509092915050565b5f6020828403121561021e575f5ffd5b5035919050565b634e487b7160e01b5f52602160045260245ffd5b634e487b7160e01b5f52601160045260245ffd5b8082018082111561016e5761016e610239565b808202811582820484141761016e5761016e61023956fea2646970667358221220c913a79558af77c109864d2f77066aea799921385e49588e0b6fc07ad29380d264736f6c634300081e0033",
+    "compilationArtifacts": {
+      "abi": [
+        {
+          "inputs": [
+            {
+              "internalType": "uint256",
+              "name": "value",
+              "type": "uint256"
+            }
+          ],
+          "name": "TooLarge",
+          "type": "error"
+        },
+        {
+          "anonymous": false,
+          "inputs": [
+            {
+              "indexed": false,
+              "internalType": "uint256",
+              "name": "value",
+              "type": "uint256"
+            }
+          ],
+          "name": "Stored",
+          "type": "event"
+        },
+        {
+          "inputs": [
+            {
+              "components": [
+                {
+                  "internalType": "uint256",
+                  "name": "x",
+                  "type": "uint256"
+                },
+                {
+                  "internalType": "uint256",
+                  "name": "y",
+                  "type": "uint256"
+                }
+              ],
+              "internalType": "struct SelectorLib.Point",
+              "name": "p",
+              "type": "tuple"
+            }
+          ],
+          "name": "add",
+          "outputs": [
+            {
+              "internalType": "uint256",
+              "name": "",
+              "type": "uint256"
+            }
+          ],
+          "stateMutability": "pure",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "enum SelectorLib.Color",
+              "name": "c",
+              "type": "SelectorLib.Color"
+            },
+            {
+              "internalType": "contract IToken",
+              "name": "",
+              "type": "IToken"
+            }
+          ],
+          "name": "colorOf",
+          "outputs": [
+            {
+              "internalType": "uint8",
+              "name": "",
+              "type": "uint8"
+            }
+          ],
+          "stateMutability": "pure",
+          "type": "function"
+        },
+        {
+          "inputs": [
+            {
+              "internalType": "uint256",
+              "name": "a",
+              "type": "uint256"
+            }
+          ],
+          "name": "double",
+          "outputs": [
+            {
+              "internalType": "uint256",
+              "name": "",
+              "type": "uint256"
+            }
+          ],
+          "stateMutability": "pure",
+          "type": "function"
+        }
+      ],
+      "devdoc": {
+        "kind": "dev",
+        "methods": {},
+        "version": 1
+      },
+      "userdoc": {
+        "kind": "user",
+        "methods": {},
+        "version": 1
+      },
+      "storageLayout": {
+        "storage": [],
+        "types": null
+      },
+      "transientStorageLayout": {
+        "storage": [],
+        "types": null
+      },
+      "sources": {
+        "contracts/SelectorLib.sol": {
+          "id": 0
+        }
+      }
+    },
+    "creationCodeArtifacts": {
+      "linkReferences": {},
+      "sourceMap": "78:1071:0:-:0;;;;;;;;;;;;;;;-1:-1:-1;;;78:1071:0;;;;;;;;;;;;;;;;;",
+      "cborAuxdata": {
+        "1": {
+          "offset": 684,
+          "value": "0xa2646970667358221220c913a79558af77c109864d2f77066aea799921385e49588e0b6fc07ad29380d264736f6c634300081e0033"
+        }
+      }
+    },
+    "runtimeCodeArtifacts": {
+      "immutableReferences": {},
+      "linkReferences": {},
+      "sourceMap": "78:1071:0:-:0;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;559:142;;;;;;;;;;-1:-1:-1;559:142:0;;;;;:::i;:::-;;:::i;:::-;;905:96;;;;;;:::i;:::-;;:::i;:::-;;;1029:4:1;1017:17;;;999:36;;987:2;972:18;905:96:0;;;;;;;;394;;;;;;:::i;:::-;;:::i;:::-;;;1430:25:1;;;1418:2;1403:18;394:96:0;1276:185:1;1059:88:0;;;;;;:::i;:::-;;:::i;748:92::-;;;;;;:::i;:::-;826:7;;748:92;559:142;626:3;622:1;:7;618:31;;;638:11;;-1:-1:-1;;;638:11:0;;;;;1430:25:1;;;1403:18;;638:11:0;;;;;;;618:31;659:11;;;685:9;;1430:25:1;;;685:9:0;;1418:2:1;1403:18;685:9:0;;;;;;;559:142;;:::o;905:96::-;962:5;992:1;986:8;;;;;;;;:::i;:::-;979:15;;905:96;;;;;:::o;394:::-;448:7;474:9;480:3;;;;474;;:9;:::i;1059:88::-;1109:7;1135:5;:1;1139;1135:5;:::i;14:367:1:-;103:6;111;164:2;152:9;143:7;139:23;135:32;132:52;;;180:1;177;170:12;132:52;-1:-1:-1;;225:23:1;;;345:2;330:18;;;317:32;;-1:-1:-1;14:367:1:o;386:458::-;474:6;482;535:2;523:9;514:7;510:23;506:32;503:52;;;551:1;548;541:12;503:52;590:9;577:23;629:1;622:5;619:12;609:40;;645:1;642;635:12;609:40;668:5;-1:-1:-1;725:2:1;710:18;;697:32;-1:-1:-1;;;;;760:33:1;;748:46;;738:74;;808:1;805;798:12;738:74;831:7;821:17;;;386:458;;;;;:::o;1046:225::-;1127:6;1187:2;1175:9;1166:7;1162:23;1158:32;1202:2;1199:22;;;1217:1;1214;1207:12;1199:22;-1:-1:-1;1256:9:1;;1046:225;-1:-1:-1;;1046:225:1:o;1466:226::-;1525:6;1578:2;1566:9;1557:7;1553:23;1549:32;1546:52;;;1594:1;1591;1584:12;1546:52;-1:-1:-1;1639:23:1;;1466:226;-1:-1:-1;1466:226:1:o;2131:127::-;2192:10;2187:3;2183:20;2180:1;2173:31;2223:4;2220:1;2213:15;2247:4;2244:1;2237:15;2263:127;2324:10;2319:3;2315:20;2312:1;2305:31;2355:4;2352:1;2345:15;2379:4;2376:1;2369:15;2395:125;2460:9;;;2481:10;;;2478:36;;;2494:18;;:::i;2525:168::-;2598:9;;;2629;;2646:15;;;2640:22;;2626:37;2616:71;;2667:18;;:::i",
+      "cborAuxdata": {
+        "1": {
+          "offset": 632,
+          "value": "0xa2646970667358221220c913a79558af77c109864d2f77066aea799921385e49588e0b6fc07ad29380d264736f6c634300081e0033"
+        }
+      }
+    },
+    "metadata": {
+      "compiler": {
+        "version": "0.8.30+commit.73712a01"
+      },
+      "language": "Solidity",
+      "output": {
+        "abi": [
+          {
+            "inputs": [
+              {
+                "internalType": "uint256",
+                "name": "value",
+                "type": "uint256"
+              }
+            ],
+            "name": "TooLarge",
+            "type": "error"
+          },
+          {
+            "anonymous": false,
+            "inputs": [
+              {
+                "indexed": false,
+                "internalType": "uint256",
+                "name": "value",
+                "type": "uint256"
+              }
+            ],
+            "name": "Stored",
+            "type": "event"
+          },
+          {
+            "inputs": [
+              {
+                "components": [
+                  {
+                    "internalType": "uint256",
+                    "name": "x",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "y",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct SelectorLib.Point",
+                "name": "p",
+                "type": "tuple"
+              }
+            ],
+            "name": "add",
+            "outputs": [
+              {
+                "internalType": "uint256",
+                "name": "",
+                "type": "uint256"
+              }
+            ],
+            "stateMutability": "pure",
+            "type": "function"
+          },
+          {
+            "inputs": [
+              {
+                "internalType": "enum SelectorLib.Color",
+                "name": "c",
+                "type": "SelectorLib.Color"
+              },
+              {
+                "internalType": "contract IToken",
+                "name": "",
+                "type": "IToken"
+              }
+            ],
+            "name": "colorOf",
+            "outputs": [
+              {
+                "internalType": "uint8",
+                "name": "",
+                "type": "uint8"
+              }
+            ],
+            "stateMutability": "pure",
+            "type": "function"
+          },
+          {
+            "inputs": [
+              {
+                "internalType": "uint256",
+                "name": "a",
+                "type": "uint256"
+              }
+            ],
+            "name": "double",
+            "outputs": [
+              {
+                "internalType": "uint256",
+                "name": "",
+                "type": "uint256"
+              }
+            ],
+            "stateMutability": "pure",
+            "type": "function"
+          }
+        ],
+        "devdoc": {
+          "kind": "dev",
+          "methods": {},
+          "version": 1
+        },
+        "userdoc": {
+          "kind": "user",
+          "methods": {},
+          "version": 1
+        }
+      },
+      "settings": {
+        "compilationTarget": {
+          "contracts/SelectorLib.sol": "SelectorLib"
+        },
+        "evmVersion": "cancun",
+        "libraries": {},
+        "metadata": {
+          "bytecodeHash": "ipfs"
+        },
+        "optimizer": {
+          "enabled": true,
+          "runs": 200
+        },
+        "remappings": []
+      },
+      "sources": {
+        "contracts/SelectorLib.sol": {
+          "keccak256": "0x103bf659b1f2148c8019e927b737f0323ba23b373a3947957418c9e11e357306",
+          "license": "MIT",
+          "urls": [
+            "bzz-raw://2994fbd3abb5378b46a0e2f092e75798ade49930c1691410c4c65bdc242f45eb",
+            "dweb:/ipfs/QmQoajajrCH1t9THoP1YuEBRUsXvny3wwtkGdEmssNVrEX"
+          ]
+        }
+      },
+      "version": 1
+    },
+    "methodIdentifiers": {
+      "add(SelectorLib.Point)": "e09132df",
+      "colorOf(SelectorLib.Color,IToken)": "caf31d81",
+      "double(uint256)": "eee97206",
+      "get(SelectorLib.Data storage)": "f56c3198",
+      "set(SelectorLib.Data storage,uint256)": "ad7bf606"
+    }
+  },
+  "verification": {
+    "creationMatch": "exact_match",
+    "runtimeMatch": "exact_match",
+    "creationTransformations": [],
+    "creationValues": {},
+    "runtimeTransformations": [
+      {
+        "type": "replace",
+        "reason": "callProtection",
+        "offset": 1
+      }
+    ],
+    "runtimeValues": {
+      "callProtection": "0x5fbdb2315678afecb367f032d93f642f64180aa3"
+    }
+  }
+}

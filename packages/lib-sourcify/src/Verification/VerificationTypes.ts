@@ -120,6 +120,8 @@ export interface VerificationExport {
           sourceMap?: string | VyperSourceMap;
           linkReferences?: LinkReferences;
         };
+        // Function signature -> 4-byte selector, as the compiler dispatches on it
+        methodIdentifiers?: Record<string, string>;
       };
     };
     runtimeBytecode?: string;

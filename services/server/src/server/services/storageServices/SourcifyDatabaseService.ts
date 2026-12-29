@@ -39,7 +39,7 @@ import {
   toMatchLevel,
 } from "../utils/util";
 import { getAddress } from "ethers";
-import { extractSignaturesFromAbi } from "../utils/signature-util";
+import { extractSignatures } from "../utils/signature-util";
 import { ConflictError } from "../../../common/errors";
 import { RWStorageIdentifiers } from "./identifiers";
 import type { DatabaseOptions } from "../utils/Database";
@@ -522,7 +522,7 @@ export class SourcifyDatabaseService
       }
       const compilationId = compiledContractResult.rows[0].compilation_id;
 
-      const abi = verification.compilation.contractCompilerOutput.abi;
+      const { abi, evm } = verification.compilation.contractCompilerOutput;
       if (!abi) {
         if (verification.compilation.language === "Yul") {
           return;
@@ -530,7 +530,13 @@ export class SourcifyDatabaseService
         throw new Error("No ABI found in compilation output");
       }
 
-      const signatureData = extractSignaturesFromAbi(abi);
+      // Only Solidity needs methodIdentifiers: library selectors differ from the ABI.
+      const signatureData = extractSignatures(
+        abi,
+        verification.compilation.language === "Solidity"
+          ? evm?.methodIdentifiers
+          : undefined,
+      );
       const signatureColumns = signatureData.map((sig) => ({
         signature_hash_32: bytesFromString<BytesKeccak>(sig.signatureHash32),
         signature: sig.signature,

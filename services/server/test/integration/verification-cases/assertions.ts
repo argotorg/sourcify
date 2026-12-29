@@ -5,7 +5,7 @@ import {
   bytesFromString,
   getCompilerName,
 } from "../../../src/server/services/utils/database-util";
-import { extractSignaturesFromAbi } from "../../../src/server/services/utils/signature-util";
+import { extractSignatures } from "../../../src/server/services/utils/signature-util";
 import crypto from "crypto";
 import type {
   Bytes,
@@ -209,8 +209,9 @@ export async function assertDatabase(
 
   // signatures and compiled_contracts_signatures columns
   if (testCase.output.compilationArtifacts.abi) {
-    const expectedSignatures = extractSignaturesFromAbi(
+    const expectedSignatures = extractSignatures(
       testCase.output.compilationArtifacts.abi,
+      testCase.output.methodIdentifiers,
     );
     chai.expect(resSignatures.rowCount).to.equal(expectedSignatures.length);
     const actualSignatures = resSignatures.rows.map((row) => ({
@@ -479,8 +480,9 @@ export async function assertApiV2Lookup(
 
   // signatures
   chai.expect(res.body).to.have.property("signatures");
-  const extractedSignatures = extractSignaturesFromAbi(
+  const extractedSignatures = extractSignatures(
     testCase.output.compilationArtifacts.abi || [],
+    testCase.output.methodIdentifiers,
   );
   const expectedSignatures = extractedSignatures.reduce(
     (acc, sig) => {

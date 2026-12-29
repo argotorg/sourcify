@@ -240,6 +240,9 @@ function mapToTestCaseOutput(
       cborAuxdata: {}, // User must fill manually
     },
     metadata,
+    ...(contractOutput.evm.methodIdentifiers
+      ? { methodIdentifiers: contractOutput.evm.methodIdentifiers }
+      : {}),
   };
 }
 

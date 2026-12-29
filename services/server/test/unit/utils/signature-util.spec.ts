@@ -1,5 +1,8 @@
 import chai from "chai";
-import { extractSignaturesFromAbi } from "../../../src/server/services/utils/signature-util";
+import {
+  extractSignatures,
+  extractSignaturesFromAbi,
+} from "../../../src/server/services/utils/signature-util";
 import type { JsonFragment } from "ethers";
 import { id as keccak256str } from "ethers";
 
@@ -365,6 +368,234 @@ describe("signature-util", function () {
       chai.expect(result).to.have.lengthOf(1);
       chai.expect(result[0].signatureType).to.equal("function");
       chai.expect(result[0].signature).to.equal("store(uint256)");
+    });
+  });
+
+  // The ABIs and methodIdentifiers below are real solc 0.8.37 outputs.
+  // See https://github.com/argotorg/sourcify/issues/3123
+  describe("extractSignatures", function () {
+    const functions = (abi: JsonFragment[], ids?: Record<string, string>) =>
+      extractSignatures(abi, ids)
+        .filter((s) => s.signatureType === "function")
+        .map((s) => `${s.signatureHash32.slice(2, 10)} ${s.signature}`)
+        .sort();
+
+    it("uses the Solidity type name of a struct in a library selector, not the ABI tuple", function () {
+      // library StructLib { struct Point { uint256 x; uint256 y; }
+      //   function add(Point calldata p) external pure returns (uint256) }
+      const abi: JsonFragment[] = [
+        {
+          inputs: [
+            {
+              components: [
+                { internalType: "uint256", name: "x", type: "uint256" },
+                { internalType: "uint256", name: "y", type: "uint256" },
+              ],
+              internalType: "struct StructLib.Point",
+              name: "p",
+              type: "tuple",
+            },
+          ],
+          name: "add",
+          outputs: [{ internalType: "uint256", name: "", type: "uint256" }],
+          stateMutability: "pure",
+          type: "function",
+        },
+      ];
+      const methodIdentifiers = { "add(StructLib.Point)": "254a0c97" };
+
+      // Before the fix: the ABI gives a selector that the library never dispatches on
+      chai
+        .expect(functions(abi))
+        .to.deep.equal(["8985855d add((uint256,uint256))"]);
+      chai
+        .expect(functions(abi, methodIdentifiers))
+        .to.deep.equal(["254a0c97 add(StructLib.Point)"]);
+    });
+
+    it("includes library functions with storage parameters, which the ABI leaves out", function () {
+      // library StorageLib { struct Data { uint256 value; }
+      //   function set(Data storage d, uint256 v) external
+      //   function get(Data storage d) external view returns (uint256) }
+      const abi: JsonFragment[] = [];
+      const methodIdentifiers = {
+        "get(StorageLib.Data storage)": "9c83cd28",
+        "set(StorageLib.Data storage,uint256)": "dd168311",
+      };
+
+      chai.expect(functions(abi)).to.deep.equal([]);
+      chai
+        .expect(functions(abi, methodIdentifiers))
+        .to.deep.equal([
+          "9c83cd28 get(StorageLib.Data storage)",
+          "dd168311 set(StorageLib.Data storage,uint256)",
+        ]);
+    });
+
+    it("includes library functions with enum and contract parameters, which ethers cannot parse", function () {
+      // library TypeLib { enum Color { Red }
+      //   function f(Color c, IToken t) external pure returns (uint8) }
+      const abi: JsonFragment[] = [
+        {
+          inputs: [
+            {
+              internalType: "enum TypeLib.Color",
+              name: "c",
+              type: "TypeLib.Color",
+            },
+            { internalType: "contract IToken", name: "t", type: "IToken" },
+          ],
+          name: "f",
+          outputs: [{ internalType: "uint8", name: "", type: "uint8" }],
+          stateMutability: "pure",
+          type: "function",
+        },
+      ];
+      const methodIdentifiers = { "f(TypeLib.Color,IToken)": "ab306ee7" };
+
+      chai.expect(functions(abi)).to.deep.equal([]);
+      chai
+        .expect(functions(abi, methodIdentifiers))
+        .to.deep.equal(["ab306ee7 f(TypeLib.Color,IToken)"]);
+    });
+
+    it("includes contract functions with external function-type parameters", function () {
+      // contract FunctionTypeParam { function f(function() external g) external {} }
+      const abi: JsonFragment[] = [
+        {
+          inputs: [
+            {
+              internalType: "function () external",
+              name: "g",
+              type: "function",
+            },
+          ],
+          name: "f",
+          outputs: [],
+          stateMutability: "nonpayable",
+          type: "function",
+        },
+      ];
+      const methodIdentifiers = { "f(function)": "d6cd4974" };
+
+      chai.expect(functions(abi)).to.deep.equal([]);
+      chai
+        .expect(functions(abi, methodIdentifiers))
+        .to.deep.equal(["d6cd4974 f(function)"]);
+    });
+
+    it("takes events and errors from the ABI and functions only from methodIdentifiers", function () {
+      // StructLib with `event Added(uint256 sum)` and `error TooLarge(uint256 value)`
+      const abi: JsonFragment[] = [
+        {
+          inputs: [{ internalType: "uint256", name: "value", type: "uint256" }],
+          name: "TooLarge",
+          type: "error",
+        },
+        {
+          anonymous: false,
+          inputs: [
+            {
+              indexed: false,
+              internalType: "uint256",
+              name: "sum",
+              type: "uint256",
+            },
+          ],
+          name: "Added",
+          type: "event",
+        },
+        {
+          inputs: [
+            {
+              components: [
+                { internalType: "uint256", name: "x", type: "uint256" },
+                { internalType: "uint256", name: "y", type: "uint256" },
+              ],
+              internalType: "struct StructLib.Point",
+              name: "p",
+              type: "tuple",
+            },
+          ],
+          name: "add",
+          outputs: [{ internalType: "uint256", name: "", type: "uint256" }],
+          stateMutability: "pure",
+          type: "function",
+        },
+      ];
+      const methodIdentifiers = { "add(StructLib.Point)": "254a0c97" };
+
+      const result = extractSignatures(abi, methodIdentifiers);
+
+      chai
+        .expect(result.map((s) => `${s.signatureType} ${s.signature}`).sort())
+        .to.deep.equal([
+          "error TooLarge(uint256)",
+          "event Added(uint256)",
+          "function add(StructLib.Point)",
+        ]);
+      for (const s of result) {
+        chai.expect(s.signatureHash32).to.equal(keccak256str(s.signature));
+      }
+    });
+
+    it("gives the same functions as the ABI for a normal contract", function () {
+      const abi: JsonFragment[] = [
+        {
+          inputs: [{ internalType: "uint256", name: "num", type: "uint256" }],
+          name: "store",
+          outputs: [],
+          stateMutability: "nonpayable",
+          type: "function",
+        },
+        {
+          inputs: [],
+          name: "retrieve",
+          outputs: [{ internalType: "uint256", name: "", type: "uint256" }],
+          stateMutability: "view",
+          type: "function",
+        },
+      ];
+      const methodIdentifiers = {
+        "retrieve()": "2e64cec1",
+        "store(uint256)": "6057361d",
+      };
+
+      chai
+        .expect(functions(abi, methodIdentifiers))
+        .to.deep.equal(functions(abi))
+        .and.to.deep.equal(["2e64cec1 retrieve()", "6057361d store(uint256)"]);
+    });
+
+    it("takes functions from the ABI when methodIdentifiers is absent", function () {
+      const abi: JsonFragment[] = [
+        {
+          inputs: [],
+          name: "retrieve",
+          outputs: [{ internalType: "uint256", name: "", type: "uint256" }],
+          stateMutability: "view",
+          type: "function",
+        },
+      ];
+
+      chai
+        .expect(functions(abi, undefined))
+        .to.deep.equal(["2e64cec1 retrieve()"]);
+    });
+
+    it("gives no functions when methodIdentifiers is empty", function () {
+      chai.expect(functions([], {})).to.deep.equal([]);
+    });
+
+    it("accepts selectors with a 0x prefix and skips selectors that do not match the signature", function () {
+      chai
+        .expect(
+          functions([], {
+            "retrieve()": "0x2e64cec1",
+            "store(uint256)": "deadbeef",
+          }),
+        )
+        .to.deep.equal(["2e64cec1 retrieve()"]);
     });
   });
 });

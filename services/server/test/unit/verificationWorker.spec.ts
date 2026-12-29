@@ -93,6 +93,7 @@ describe("verificationWorker", function () {
           "evm.deployedBytecode.sourceMap",
           "evm.deployedBytecode.linkReferences",
           "evm.deployedBytecode.immutableReferences",
+          "evm.methodIdentifiers",
           "metadata",
         ],
       },
@@ -162,6 +163,10 @@ describe("verificationWorker", function () {
                   chainFixture.defaultContractArtifact.deployedSourceMap,
                 linkReferences:
                   chainFixture.defaultContractArtifact.deployedLinkReferences,
+              },
+              methodIdentifiers: {
+                "retrieve()": "2e64cec1",
+                "store(uint256)": "6057361d",
               },
             },
           },

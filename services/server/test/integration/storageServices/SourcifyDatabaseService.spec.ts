@@ -344,7 +344,7 @@ describe("SourcifyDatabaseService", function () {
 
   it("should still store verification even if signature storage fails", async () => {
     sandbox
-      .stub(signatureUtil, "extractSignaturesFromAbi")
+      .stub(signatureUtil, "extractSignatures")
       .throws(new Error("Simulated signature extraction error"));
 
     await expect(databaseService.storeVerification(MockVerificationExport)).to
