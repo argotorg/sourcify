@@ -107,9 +107,10 @@ describe("proxy contract util", function () {
       );
 
     const result = await detectAndResolveProxy(
-      proxyBytecodes.EIP1967ProxyWithSlotOnlyInCreationCode,
+      proxyBytecodes.EIP1967ProxyWithSlotOnlyInCreationCodeRuntime,
       "0x6f943318b05AD7c6EE596A220510A6D64B518dd8",
       mockSourcifyChain,
+      proxyBytecodes.EIP1967ProxyWithSlotOnlyInCreationCode,
     );
 
     chai.expect(result).to.deep.equal({
@@ -121,7 +122,7 @@ describe("proxy contract util", function () {
     });
   });
 
-  it("should detect a proxy whose constructor contains CREATE when the runtime bytecode is passed", async function () {
+  it("should detect a proxy whose constructor contains CREATE", async function () {
     // The constructor of the OpenZeppelin v5 TransparentUpgradeableProxy deploys its ProxyAdmin,
     // so the creation bytecode contains CREATE while the deployed proxy is not a factory.
     // Based on 0x69927B032B0502f6edbA5320b80bD6B50A81E654 deployed on ETH Mainnet
@@ -132,10 +133,10 @@ describe("proxy contract util", function () {
       );
 
     const result = await detectAndResolveProxy(
-      proxyBytecodes.TransparentUpgradeableProxyV5CreationCode,
+      proxyBytecodes.TransparentUpgradeableProxyV5,
       "0x69927B032B0502f6edbA5320b80bD6B50A81E654",
       mockSourcifyChain,
-      proxyBytecodes.TransparentUpgradeableProxyV5,
+      proxyBytecodes.TransparentUpgradeableProxyV5CreationCode,
     );
 
     chai.expect(result).to.deep.equal({
@@ -161,10 +162,10 @@ describe("proxy contract util", function () {
       );
 
     const result = await detectAndResolveProxy(
-      creationBytecode,
+      "0x00",
       "0x1234567890123456789012345678901234567890",
       mockSourcifyChain,
-      "0x00",
+      creationBytecode,
     );
 
     chai.expect(result).to.deep.equal({
@@ -175,13 +176,13 @@ describe("proxy contract util", function () {
   });
 
   it("should return false when the runtime bytecode also contains CREATE", async function () {
-    // The first argument only has to contain CREATE and differ from the runtime bytecode,
+    // The creation bytecode only has to contain CREATE,
     // so the detection falls back to the runtime bytecode of a factory.
     const result = await detectAndResolveProxy(
-      proxyBytecodes.TransparentUpgradeableProxyV5CreationCode,
+      proxyBytecodes.FactoryDeployingProxies,
       "0x7dB8637A5fd20BbDab1176BdF49C943A96F2E9c6",
       mockSourcifyChain,
-      proxyBytecodes.FactoryDeployingProxies,
+      proxyBytecodes.TransparentUpgradeableProxyV5CreationCode,
     );
 
     chai.expect(result).to.deep.equal({
@@ -230,9 +231,10 @@ describe("proxy contract util", function () {
       );
 
     const result = await detectAndResolveProxy(
-      proxyBytecodes.MaticProxyWithSlotOnlyInCreationCode,
+      proxyBytecodes.MaticProxy,
       "0x8f3Cf7ad23Cd3CaDbD9735AFf958023239c6A063",
       mockSourcifyChain,
+      proxyBytecodes.MaticProxyWithSlotOnlyInCreationCode,
     );
 
     chai.expect(result).to.deep.equal({
@@ -324,9 +326,10 @@ describe("proxy contract util", function () {
     mockSourcifyChain.call = callStub;
 
     const result = await detectAndResolveProxy(
-      proxyBytecodes.AragonAppProxyCreationCode,
+      proxyBytecodes.AragonAppProxy,
       ARAGON_APP_PROXY_ADDRESS,
       mockSourcifyChain,
+      proxyBytecodes.AragonAppProxyCreationCode,
     );
 
     chai.expect(result).to.deep.equal({
