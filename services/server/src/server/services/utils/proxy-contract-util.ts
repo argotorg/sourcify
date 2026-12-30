@@ -23,11 +23,8 @@ export interface ProxyDetectionResult {
   implementations: Implementation[];
 }
 
-export async function detectAndResolveProxy(
-  bytecode: string,
-  address: string,
-  sourcifyChain: SourcifyChain,
-): Promise<ProxyDetectionResult> {
+// Runs the whatsabi detection on the given bytecode without any rpc call.
+async function runDetection(bytecode: string, address: string) {
   // Pass our bytecode to whatsabi so it does not need to fetch it from an rpc
   const codeCache = {
     [address]: bytecode,
@@ -41,12 +38,40 @@ export async function detectAndResolveProxy(
   );
 
   // Detect proxies but skip other functionalities of whatsabi
-  const detectionResult = await whatsabi.autoload(address, {
+  return whatsabi.autoload(address, {
     provider: cachedCodeProvider,
     abiLoader: false,
     signatureLookup: false,
     followProxies: false,
   });
+}
+
+/**
+ * Detects if a contract is a proxy and resolves its implementation addresses.
+ *
+ * @param runtimeBytecode The onchain runtime bytecode of the contract.
+ * @param creationBytecode The onchain creation bytecode of the contract, if known.
+ * It is preferred for the detection, because some proxies have the storage slot only in their constructor.
+ */
+export async function detectAndResolveProxy(
+  runtimeBytecode: string,
+  address: string,
+  sourcifyChain: SourcifyChain,
+  creationBytecode?: string,
+): Promise<ProxyDetectionResult> {
+  let detectionResult = await runDetection(
+    creationBytecode || runtimeBytecode,
+    address,
+  );
+
+  // A constructor can contain CREATE while the deployed contract is not a factory,
+  // e.g. the OpenZeppelin v5 TransparentUpgradeableProxy deploys its ProxyAdmin there.
+  // In that case, use only the runtime bytecode for the detection:
+  // the creation bytecode can embed the code of the created contract,
+  // which must not be scanned for proxy patterns.
+  if (creationBytecode && detectionResult.isFactory) {
+    detectionResult = await runDetection(runtimeBytecode, address);
+  }
 
   // Ignore contracts that have CREATE opcodes as they could falsely be detected as proxies.
   if (detectionResult.isFactory) {
@@ -65,7 +90,10 @@ export async function detectAndResolveProxy(
     (proxy) => proxy instanceof whatsabi.proxies.FixedProxyResolver,
   );
   // Only return EIP1167Proxies because whatsabi can falsely detect non-proxy contracts as FixedProxies (e.g. libraries)
-  if (fixedProxy && isEIP1167Proxy(bytecode, fixedProxy.resolvedAddress)) {
+  if (
+    fixedProxy &&
+    isEIP1167Proxy(runtimeBytecode, fixedProxy.resolvedAddress)
+  ) {
     return {
       isProxy: true,
       proxyType: "EIP1167Proxy",
@@ -128,13 +156,18 @@ export async function detectAndResolveProxy(
   return { isProxy: false, proxyType: null, implementations: [] };
 }
 
-function isEIP1167Proxy(bytecode: string, resolvedAddress: string): boolean {
+function isEIP1167Proxy(
+  runtimeBytecode: string,
+  resolvedAddress: string,
+): boolean {
   // The EIP-1167 minimal proxy stub sits at the *start* of the runtime bytecode.
   // We must anchor the match at the beginning (not the end): "clones with immutable
   // args" (e.g. OpenZeppelin `Clones.cloneWithImmutableArgs`) append per-clone
   // argument bytes *after* the stub, so those clones do not end with the stub.
   const normalizedBytecode = (
-    bytecode.startsWith("0x") ? bytecode.slice(2) : bytecode
+    runtimeBytecode.startsWith("0x")
+      ? runtimeBytecode.slice(2)
+      : runtimeBytecode
   ).toLowerCase();
   return normalizedBytecode.startsWith(
     `363d3d373d3d3d363d73${resolvedAddress.slice(2).toLowerCase()}5af43d82803e903d91602b57fd5bf3`,

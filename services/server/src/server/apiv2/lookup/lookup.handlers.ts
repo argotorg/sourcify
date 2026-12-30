@@ -109,10 +109,10 @@ export async function getContractEndpoint(
       const sourcifyChain =
         chainRepository.supportedChainMap[req.params.chainId];
       const proxyDetectionResult = await detectAndResolveProxy(
-        contract.proxyResolution!.onchainCreationBytecode ||
-          contract.proxyResolution!.onchainRuntimeBytecode!,
+        contract.proxyResolution!.onchainRuntimeBytecode!,
         req.params.address,
         sourcifyChain,
+        contract.proxyResolution!.onchainCreationBytecode || undefined,
       );
 
       const implementations = await Promise.all(
