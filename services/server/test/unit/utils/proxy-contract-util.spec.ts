@@ -121,6 +121,76 @@ describe("proxy contract util", function () {
     });
   });
 
+  it("should detect a proxy whose constructor contains CREATE when the runtime bytecode is passed", async function () {
+    // The constructor of the OpenZeppelin v5 TransparentUpgradeableProxy deploys its ProxyAdmin,
+    // so the creation bytecode contains CREATE while the deployed proxy is not a factory.
+    // Based on 0x69927B032B0502f6edbA5320b80bD6B50A81E654 deployed on ETH Mainnet
+    mockSourcifyChain.getStorageAt = sandbox
+      .stub()
+      .resolves(
+        "0x00000000000000000000000014b12dec45b3f13a9f256f089557f76b36f787b4",
+      );
+
+    const result = await detectAndResolveProxy(
+      proxyBytecodes.TransparentUpgradeableProxyV5CreationCode,
+      "0x69927B032B0502f6edbA5320b80bD6B50A81E654",
+      mockSourcifyChain,
+      proxyBytecodes.TransparentUpgradeableProxyV5,
+    );
+
+    chai.expect(result).to.deep.equal({
+      isProxy: true,
+      proxyType: "EIP1967Proxy",
+      implementations: [
+        { address: "0x14b12dec45b3f13a9f256f089557f76b36f787b4" },
+      ],
+    });
+  });
+
+  it("should not scan the creation bytecode for proxy patterns when only the constructor contains CREATE", async function () {
+    // A non-proxy contract that deploys another contract in its constructor.
+    // The creation bytecode contains CREATE and the masterCopy() selector of the Safe proxy.
+    // constructor: PUSH0 PUSH0 PUSH0 CREATE POP PUSH32 <a619486e...> POP STOP, runtime: STOP
+    const creationBytecode =
+      "0x5f5f5ff0507fa619486e0000000000000000000000000000000000000000000000000000000050" +
+      "00";
+    mockSourcifyChain.getStorageAt = sandbox
+      .stub()
+      .resolves(
+        "0x000000000000000000000000ac805a864be8b5c6727a7ecd502c287a20c91379",
+      );
+
+    const result = await detectAndResolveProxy(
+      creationBytecode,
+      "0x1234567890123456789012345678901234567890",
+      mockSourcifyChain,
+      "0x00",
+    );
+
+    chai.expect(result).to.deep.equal({
+      isProxy: false,
+      proxyType: null,
+      implementations: [],
+    });
+  });
+
+  it("should return false when the runtime bytecode also contains CREATE", async function () {
+    // The first argument only has to contain CREATE and differ from the runtime bytecode,
+    // so the detection falls back to the runtime bytecode of a factory.
+    const result = await detectAndResolveProxy(
+      proxyBytecodes.TransparentUpgradeableProxyV5CreationCode,
+      "0x7dB8637A5fd20BbDab1176BdF49C943A96F2E9c6",
+      mockSourcifyChain,
+      proxyBytecodes.FactoryDeployingProxies,
+    );
+
+    chai.expect(result).to.deep.equal({
+      isProxy: false,
+      proxyType: null,
+      implementations: [],
+    });
+  });
+
   it("should detect MaticProxy (Polygon UpgradableProxy)", async function () {
     // Polygon's own proxy pattern stores the implementation at
     // keccak256("matic.network.proxy.implementation") instead of the EIP-1967 slot.

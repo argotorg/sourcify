@@ -23,11 +23,8 @@ export interface ProxyDetectionResult {
   implementations: Implementation[];
 }
 
-export async function detectAndResolveProxy(
-  bytecode: string,
-  address: string,
-  sourcifyChain: SourcifyChain,
-): Promise<ProxyDetectionResult> {
+// Runs the whatsabi detection on the given bytecode without any rpc call.
+async function runDetection(bytecode: string, address: string) {
   // Pass our bytecode to whatsabi so it does not need to fetch it from an rpc
   const codeCache = {
     [address]: bytecode,
@@ -41,12 +38,43 @@ export async function detectAndResolveProxy(
   );
 
   // Detect proxies but skip other functionalities of whatsabi
-  const detectionResult = await whatsabi.autoload(address, {
+  return whatsabi.autoload(address, {
     provider: cachedCodeProvider,
     abiLoader: false,
     signatureLookup: false,
     followProxies: false,
   });
+}
+
+/**
+ * Detects if a contract is a proxy and resolves its implementation addresses.
+ *
+ * @param bytecode The bytecode to detect proxies in. This can be the creation bytecode,
+ * because some proxies have the storage slot only in their constructor.
+ * @param runtimeBytecode The runtime bytecode. Pass it when `bytecode` is the creation bytecode.
+ * The detection then falls back to it when the creation bytecode contains CREATE opcodes.
+ */
+export async function detectAndResolveProxy(
+  bytecode: string,
+  address: string,
+  sourcifyChain: SourcifyChain,
+  runtimeBytecode?: string,
+): Promise<ProxyDetectionResult> {
+  let detectionResult = await runDetection(bytecode, address);
+
+  // A constructor can contain CREATE while the deployed contract is not a factory,
+  // e.g. the OpenZeppelin v5 TransparentUpgradeableProxy deploys its ProxyAdmin there.
+  // In that case, use only the runtime bytecode for the whole detection:
+  // the creation bytecode can embed the code of the created contract,
+  // which must not be scanned for proxy patterns.
+  if (
+    detectionResult.isFactory &&
+    runtimeBytecode &&
+    runtimeBytecode !== bytecode
+  ) {
+    bytecode = runtimeBytecode;
+    detectionResult = await runDetection(bytecode, address);
+  }
 
   // Ignore contracts that have CREATE opcodes as they could falsely be detected as proxies.
   if (detectionResult.isFactory) {

@@ -113,6 +113,7 @@ export async function getContractEndpoint(
           contract.proxyResolution!.onchainRuntimeBytecode!,
         req.params.address,
         sourcifyChain,
+        contract.proxyResolution!.onchainRuntimeBytecode,
       );
 
       const implementations = await Promise.all(
