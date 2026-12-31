@@ -23,6 +23,7 @@ import {
 } from './auxdataUtils';
 import { logWarn } from '../logger';
 import { normalizeLegacyLinkReferences } from './legacyLinkReferences';
+import { generateHistoricalSolidityStorageLayout } from './solidityStorageLayout';
 
 export const DEFAULT_OUTPUT_SELECTION_FIELDS = [
   'abi',
@@ -41,6 +42,15 @@ export const DEFAULT_OUTPUT_SELECTION_FIELDS = [
   'evm.deployedBytecode.immutableReferences',
   'metadata',
 ] as const;
+
+export function supportsHistoricalSolidityStorageLayoutExtraction(
+  version: string,
+): boolean {
+  // Before 0.4.7, bytecode did not bind the source through compiler metadata.
+  // Distinct source layouts can therefore deduplicate to one compiled_contracts
+  // row, which cannot safely carry a source-specific storageLayout artifact.
+  return semver.gte(version, '0.4.7') && semver.lt(version, '0.5.13');
+}
 
 /**
  * Abstraction of a solidity compilation
@@ -75,11 +85,19 @@ export class SolidityCompilation extends AbstractCompilation {
   }
 
   initSolidityJsonInput() {
-    this.jsonInput.settings.outputSelection = {
+    const outputSelection: Record<string, Record<string, string[]>> = {
       [this.compilationTarget.path]: {
         [this.compilationTarget.name]: [...DEFAULT_OUTPUT_SELECTION_FIELDS],
       },
     };
+    if (
+      supportsHistoricalSolidityStorageLayoutExtraction(this.compilerVersion)
+    ) {
+      (outputSelection['*'] ??= {})[''] = [
+        semver.gte(this.compilerVersion, '0.4.12') ? 'ast' : 'legacyAST',
+      ];
+    }
+    this.jsonInput.settings.outputSelection = outputSelection;
   }
 
   /** Generates an edited contract with a space at the end of each source file to create a different source file hash and consequently a different metadata hash.
@@ -95,6 +113,13 @@ export class SolidityCompilation extends AbstractCompilation {
       solcJsonInput: SolidityJsonInput;
       forceEmscripten: boolean;
     } = JSON.parse(JSON.stringify(compilerSettings));
+    // The auxdata comparison only reads contract outputs on this second compile.
+    const selection =
+      newCompilerSettings.solcJsonInput.settings.outputSelection;
+    if (selection?.['*']?.['']) {
+      delete selection['*'][''];
+      if (Object.keys(selection['*']).length === 0) delete selection['*'];
+    }
     Object.values(newCompilerSettings.solcJsonInput.sources).forEach(
       (source) => {
         source.content += ' ';
@@ -283,6 +308,29 @@ export class SolidityCompilation extends AbstractCompilation {
   public async compile(forceEmscripten = false) {
     const contract =
       await this.compileAndReturnCompilationTarget(forceEmscripten);
+    if (
+      contract.storageLayout === undefined &&
+      this.compilerOutput &&
+      supportsHistoricalSolidityStorageLayoutExtraction(this.compilerVersion)
+    ) {
+      try {
+        const storageLayout = generateHistoricalSolidityStorageLayout(
+          this.compilerVersion,
+          this.jsonInput,
+          this.compilerOutput,
+          this.compilationTarget,
+        );
+        if (storageLayout !== undefined) {
+          contract.storageLayout = storageLayout;
+        }
+      } catch (error) {
+        logWarn('Cannot recover historical Solidity storage layout', {
+          error,
+          compilerVersion: this.compilerVersion,
+          compilationTarget: this.compilationTarget,
+        });
+      }
+    }
     if (contract.metadata) {
       this._metadataText = contract.metadata;
       this._metadata = JSON.parse(contract.metadata.trim());

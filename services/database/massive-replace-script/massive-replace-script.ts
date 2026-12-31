@@ -13,6 +13,7 @@ interface ReplaceConfig {
     n: number,
   ) => Promise<pg.QueryResult>;
   buildRequestBody: (contract: any) => any;
+  validateResult?: (result: any) => void;
   excludeContract?: (contract: any) => boolean;
   description?: string;
 }
@@ -70,7 +71,19 @@ function storeFailedContract(contract: any, error: any): void {
 // testing a config against one contract without running the full backfill.
 // The cursor file is still advanced, so repeated runs step through one at a time.
 const PROCESS_ONLY_ONE = process.env.PROCESS_ONLY_ONE === "true";
-const N = PROCESS_ONLY_ONE ? 1 : 5; // Number of contracts to process at a time
+function integerSetting(name: string, fallback: number, minimum: number) {
+  const raw = process.env[name];
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < minimum) {
+    throw new Error(`${name} must be an integer >= ${minimum}`);
+  }
+  return value;
+}
+
+const N = PROCESS_ONLY_ONE ? 1 : integerSetting("BATCH_SIZE", 5, 1);
+const batchDelay = integerSetting("BATCH_DELAY_SECONDS", 2, 0);
+const errorDelay = integerSetting("ERROR_DELAY_SECONDS", 5, 0);
 
 const POSTGRES_SCHEMA = process.env.POSTGRES_SCHEMA || "public";
 
@@ -101,7 +114,7 @@ function loadConfiguration(): ReplaceConfig {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const configModule = require(CONFIG_FILE_PATH);
-    return configModule;
+    return typeof configModule === "function" ? configModule() : configModule;
   } catch (error) {
     console.error("Error loading configuration file:", error);
     throw new Error("Failed to load configuration");
@@ -157,6 +170,7 @@ async function processContract(
 
     const requestBody = config.buildRequestBody(contract);
     const result = await callReplaceContractAPI(requestBody);
+    config.validateResult?.(result);
 
     console.log(`✅ Successfully processed contract ${address}:`, result);
     totalReplacedContracts++;
@@ -207,7 +221,7 @@ async function processContract(
 
       verifiedContractCount = rowCount || 0;
 
-      let secondToWait = 2;
+      let secondToWait = batchDelay;
       // Process the batch in parallel
       const processingPromises = verifiedContracts.map((contract) =>
         processContract(contract, config),
@@ -215,7 +229,7 @@ async function processContract(
       const results = await Promise.allSettled(processingPromises);
       for (const result of results) {
         if (result.status === "rejected") {
-          secondToWait = 5; // Increase wait time on error
+          secondToWait = errorDelay;
         }
       }
 
@@ -229,17 +243,12 @@ async function processContract(
         verifiedContracts[verifiedContracts.length - 1].verified_contract_id;
       CURRENT_VERIFIED_CONTRACT = parseInt(lastProcessedId) + 1;
 
-      // Use async write to avoid blocking
-      fs.writeFile(
-        COUNTER_FILE,
+      const pendingCheckpoint = COUNTER_FILE + ".tmp";
+      await fs.promises.writeFile(
+        pendingCheckpoint,
         CURRENT_VERIFIED_CONTRACT.toString(),
-        "utf8",
-        (err) => {
-          if (err) {
-            console.error("Error writing counter file:", err);
-          }
-        },
       );
+      await fs.promises.rename(pendingCheckpoint, COUNTER_FILE);
 
       if (PROCESS_ONLY_ONE) {
         console.log(

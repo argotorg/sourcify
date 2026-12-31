@@ -9,6 +9,7 @@ export type ILibSourcifyLogger = ILogger;
 // Compilation exports
 export * from './Compilation/AbstractCompilation';
 export * from './Compilation/SolidityCompilation';
+export * from './Compilation/solidityStorageLayout';
 export * from './Compilation/SolarCompilation';
 export * from './Compilation/VyperCompilation';
 export * from './Compilation/YulCompilation';
