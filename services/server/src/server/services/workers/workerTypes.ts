@@ -10,9 +10,12 @@ import type {
 import { type MatchingErrorResponse } from "../../apiv2/errors";
 import type { JobErrorData } from "../utils/database-util";
 import type { SimilarityCandidate } from "../../types";
+import type { ImmutableProxy } from "../utils/proxy-contract-util";
 
 export interface VerificationWorkerInput {
   traceId?: string;
+  // Set when the address was already checked, e.g. for the implementation of a proxy
+  skipImmutableProxyDetection?: boolean;
 }
 
 export interface VerifyFromJsonInput extends VerificationWorkerInput {
@@ -74,13 +77,19 @@ export type VerifyErrorExport = Omit<MatchingErrorResponse, "message"> & {
   errorData?: JobErrorData;
 };
 
+// The requested address is an immutable proxy. The worker compiled nothing.
+export interface ImmutableProxyExport extends ImmutableProxy {
+  onchainRuntimeBytecode: string;
+}
+
 // We need to return an object from the worker for being able to return an
 // error with custom properties. Structured clone only copies the default
 // properties (name and message) of Error objects when they are thrown, but
 // we want to return our custom `MatchingErrorResponse`.
 // Any instance of the `VerifyFromJsonOutput` interface should only contain
-// one of the two properties.
+// one of the properties.
 export interface VerifyOutput {
   verificationExport?: VerificationExport;
   errorExport?: VerifyErrorExport;
+  immutableProxyExport?: ImmutableProxyExport;
 }

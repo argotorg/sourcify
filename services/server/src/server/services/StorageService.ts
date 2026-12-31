@@ -16,6 +16,7 @@ import type {
   Match,
   VerificationJobId,
   SimilarityCandidate,
+  StoreImmutableProxyResult,
 } from "../types";
 import type { StorageIdentifiers } from "./storageServices/identifiers";
 import {
@@ -28,7 +29,11 @@ import type { S3RepositoryServiceOptions } from "./storageServices/S3RepositoryS
 import { S3RepositoryService } from "./storageServices/S3RepositoryService";
 import type { DatabaseOptions } from "./utils/Database";
 import type { Field } from "./utils/database-util";
-import type { VerifyErrorExport } from "./workers/workerTypes";
+import type {
+  ImmutableProxyExport,
+  SimilarityCreationData,
+  VerifyErrorExport,
+} from "./workers/workerTypes";
 import type {
   EtherscanVerifyApiIdentifiers,
   EtherscanVerifyApiServiceOptions,
@@ -96,6 +101,25 @@ export interface RWStorageService extends WStorageService {
   getSimilarityCandidatesByCompilationIds?(
     compilationIds: string[],
   ): Promise<SimilarityCandidate[]>;
+  storeImmutableProxy?(
+    chainId: string,
+    address: string,
+    immutableProxy: ImmutableProxyExport,
+    creationData: SimilarityCreationData,
+  ): Promise<StoreImmutableProxyResult>;
+  setJobVerifiedContract?(
+    verificationId: VerificationJobId,
+    finishTime: Date,
+    verifiedContractId: string,
+  ): Promise<void>;
+  needsImmutableProxyCreationData?(
+    chainId: string,
+    address: string,
+  ): Promise<boolean>;
+  getExactMatchVerifiedContractId?(
+    chainId: string,
+    address: string,
+  ): Promise<string | undefined>;
 }
 
 export interface EnabledServices {
